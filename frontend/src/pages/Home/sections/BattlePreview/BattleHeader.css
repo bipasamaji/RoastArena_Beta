@@ -1,0 +1,59 @@
+/* components/BattleCard/BattleHeader.css */
+.battle-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding-bottom: 1.5rem;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  margin-bottom: 2rem;
+}
+
+.battle-status {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.battle-icon {
+  font-size: 1.25rem;
+  animation: battlePulse 2s ease-in-out infinite;
+}
+
+.battle-status-text {
+  font-size: 0.875rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: #ffffff;
+  text-transform: uppercase;
+}
+
+.battle-timer {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 1rem;
+  background: rgba(239, 68, 68, 0.15);
+  border: 1px solid rgba(239, 68, 68, 0.3);
+  border-radius: 20px;
+}
+
+.timer-icon {
+  font-size: 1rem;
+}
+
+.timer-text {
+  font-size: 1rem;
+  font-weight: 700;
+  color: #ef4444;
+  font-family: 'Courier New', monospace;
+  min-width: 45px;
+}
+
+@keyframes battlePulse {
+  0%, 100% {
+    transform: scale(1) rotate(0deg);
+  }
+  50% {
+    transform: scale(1.2) rotate(10deg);
+  }
+}
