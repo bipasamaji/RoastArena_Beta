@@ -1,14 +1,17 @@
 // components/HeroSection/CTAButton.tsx
 import React, { useState } from 'react';
+import { useNavigate } from "react-router-dom";
+
 import './CTAButton.css';
 
 const CTAButton: React.FC = () => {
   const [isHovered, setIsHovered] = useState(false);
+  const navigate = useNavigate();
 
   const handleClick = () => {
-    console.log('Starting a roast!');
-    // Add your logic here
+    navigate("/login");
   };
+
 
   return (
     <button
