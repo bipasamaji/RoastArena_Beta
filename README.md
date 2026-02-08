@@ -10,6 +10,7 @@
 The system is designed around a **split-stack architecture**: a synchronous REST path for stateless operations (auth, user data) and an asynchronous WebSocket path for stateful, real-time interactions.
 
 ```mermaid
+%%{init: {"theme": "dark", "themeVariables": { "fontFamily": "Fira Mono, Menlo, monospace", "fontSize": "16px", "primaryColor": "#23272e", "primaryTextColor": "#eee", "primaryBorderColor": "#48505b", "lineColor": "#5bd1ff", "edgeLabelBackground":"#1e222a", "tertiaryColor": "#23272e", "secondaryColor": "#282c36", "secondaryTextColor": "#c8e1ff" }}}%%
 flowchart TD
     %% --- User Layer ---
     subgraph ClientLayer[Client Layer]
@@ -48,10 +49,10 @@ flowchart TD
     Workers -.->|Read Temp State| Redis
 
     %% Styling
-    classDef clientStyle fill:#fff,stroke:#333,stroke-width:1px;
-    classDef gatewayStyle fill:#cfd8dc,stroke:#455a64,stroke-width:2px;
-    classDef goStyle fill:#b3e5fc,stroke:#0277bd,stroke-width:2px;
-    classDef dbStyle fill:#ffcc80,stroke:#ef6c00,stroke-width:2px;
+    classDef clientStyle fill:#363b47,stroke:#8be9fd,stroke-width:2px,color:#fff,font-family:Fira Mono,Menlo,monospace,font-size:16px;
+    classDef gatewayStyle fill:#21222c,stroke:#50fa7b,stroke-width:2px,color:#f1faee,font-family:Fira Mono,Menlo,monospace;
+    classDef goStyle fill:#19323c,stroke:#bd93f9,stroke-width:2px,color:#fff,font-family:Fira Mono,Menlo,monospace;
+    classDef dbStyle fill:#23272e,stroke:#f1fa8c,stroke-width:2px,color:#fae29a,font-family:Fira Mono,Menlo,monospace;
 
     class WebFrontend clientStyle;
     class APIGateway gatewayStyle;
