@@ -10,47 +10,55 @@
 The system is designed around a **split-stack architecture**: a synchronous REST path for stateless operations (auth, user data) and an asynchronous WebSocket path for stateful, real-time interactions.
 
 ```mermaid
-graph TD
-    %% Nodes
-    Client[📱 Web Frontend<br/>Next.js]
-    Gateway[🛡️ API Gateway / LB<br/>TLS • Rate Limit • Auth]
-    
-    subgraph Services
-        REST[REST API Service<br/>Go]
-        WS[WebSocket Servers<br/>Go • Stateless Pool]
-        Workers[Async Workers<br/>Go • Background Jobs]
+flowchart TD
+    %% --- User Layer ---
+    subgraph ClientLayer[Client Layer]
+        WebFrontend[Web Frontend\nNext.js]
     end
 
-    subgraph Storage
-        Redis[(Redis<br/>Hot State Store)]
-        Postgres[(PostgreSQL<br/>Durable Storage)]
+    %% --- Gateway Layer ---
+    subgraph GatewayLayer[API Gateway / Load Balancer]
+        APIGateway[API Gateway\nTLS • Rate Limit • Auth]
     end
 
-    %% Styles
-    classDef plain fill:#fff,stroke:#333,stroke-width:1px;
-    classDef db fill:#f9f9f9,stroke:#333,stroke-width:2px;
-    classDef go fill:#e1f5fe,stroke:#01579b,stroke-width:2px;
-    
-    class Client,Gateway plain;
-    class REST,WS,Workers go;
-    class Redis,Postgres db;
+    %% --- Service Layer ---
+    subgraph Services[Backend Services Go]
+        REST[REST API Service]
+        WS[WebSocket Servers\nStateless Pool]
+        Workers[Async Workers]
+    end
 
-    %% Data Flow - Synchronous (Blue/Solid)
-    Client -->|HTTPS| Gateway
-    Gateway -->|REST Routes| REST
+    %% --- Storage Layer ---
+    subgraph DataLayer[Persistence & State]
+        Redis[(Redis: Hot State)]
+        Postgres[(Postgres: Durable)]
+    end
+
+    %% Synchronous connections
+    WebFrontend -->|HTTPS| APIGateway
+    APIGateway -->|REST Routes| REST
     REST -->|Read/Write User Data| Postgres
     Workers -->|Async Write Updates| Postgres
 
-    %% Data Flow - Asynchronous (Orange/Dotted)
-    Client -.->|WSS| Gateway
-    Gateway -.->|Upgrade| WS
-    WS <.-.->|Pub/Sub & Room State| Redis
+    %% Asynchronous connections
+    WebFrontend -.->|WSS Connection| APIGateway
+    APIGateway -.->|Upgrade Request| WS
+    WS -.->|Pub/Sub & Room State| Redis
     WS -.->|Trigger Events| Workers
-    Workers <.-.->|Read Temp State| Redis
+    Workers -.->|Read Temp State| Redis
 
-    %% Notes / Labels (Optional Layout Tweaks)
-    linkStyle 0,1,2,3 stroke:#2196F3,stroke-width:2px;
-    linkStyle 4,5,6,7,8 stroke:#FF9800,stroke-width:2px,stroke-dasharray: 5 5;
+    %% Styling
+    classDef clientStyle fill:#fff,stroke:#333,stroke-width:1px;
+    classDef gatewayStyle fill:#cfd8dc,stroke:#455a64,stroke-width:2px;
+    classDef goStyle fill:#b3e5fc,stroke:#0277bd,stroke-width:2px;
+    classDef dbStyle fill:#ffcc80,stroke:#ef6c00,stroke-width:2px;
+
+    class WebFrontend clientStyle;
+    class APIGateway gatewayStyle;
+    class REST,WS,Workers goStyle;
+    class Redis,Postgres dbStyle;
+```
+
 
 ## Architecture Overview
 
