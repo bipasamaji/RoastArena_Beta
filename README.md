@@ -1,6 +1,56 @@
 # rhy
 
-Anonymous Real-time Roast Application - A minimal viable architecture for real-time anonymous chat rooms.
+**Anonymous Real-time Roast Application**
+*A minimal viable architecture for real-time, scalable anonymous chat rooms.*
+
+---
+
+## 🏗 High-Level Architecture
+
+The system is designed around a **split-stack architecture**: a synchronous REST path for stateless operations (auth, user data) and an asynchronous WebSocket path for stateful, real-time interactions.
+
+```mermaid
+graph TD
+    %% Nodes
+    Client[📱 Web Frontend<br/>Next.js]
+    Gateway[🛡️ API Gateway / LB<br/>TLS • Rate Limit • Auth]
+    
+    subgraph Services
+        REST[REST API Service<br/>Go]
+        WS[WebSocket Servers<br/>Go • Stateless Pool]
+        Workers[Async Workers<br/>Go • Background Jobs]
+    end
+
+    subgraph Storage
+        Redis[(Redis<br/>Hot State Store)]
+        Postgres[(PostgreSQL<br/>Durable Storage)]
+    end
+
+    %% Styles
+    classDef plain fill:#fff,stroke:#333,stroke-width:1px;
+    classDef db fill:#f9f9f9,stroke:#333,stroke-width:2px;
+    classDef go fill:#e1f5fe,stroke:#01579b,stroke-width:2px;
+    
+    class Client,Gateway plain;
+    class REST,WS,Workers go;
+    class Redis,Postgres db;
+
+    %% Data Flow - Synchronous (Blue/Solid)
+    Client -->|HTTPS| Gateway
+    Gateway -->|REST Routes| REST
+    REST -->|Read/Write User Data| Postgres
+    Workers -->|Async Write Updates| Postgres
+
+    %% Data Flow - Asynchronous (Orange/Dotted)
+    Client -.->|WSS| Gateway
+    Gateway -.->|Upgrade| WS
+    WS <.-.->|Pub/Sub & Room State| Redis
+    WS -.->|Trigger Events| Workers
+    Workers <.-.->|Read Temp State| Redis
+
+    %% Notes / Labels (Optional Layout Tweaks)
+    linkStyle 0,1,2,3 stroke:#2196F3,stroke-width:2px;
+    linkStyle 4,5,6,7,8 stroke:#FF9800,stroke-width:2px,stroke-dasharray: 5 5;
 
 ## Architecture Overview
 
