@@ -2,12 +2,15 @@ package postgres
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"time"
+
 	"github.com/RajThak-998/rhy/backend/internal/user"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
-
 
 var ErrUserNotFound = errors.New("user not found")
 
@@ -16,38 +19,41 @@ type UserRepository struct {
 }
 
 func NewUserRepository(pool *pgxpool.Pool) *UserRepository {
-	return &UserRepository{pool:pool}
+	return &UserRepository{pool: pool}
 }
 
 func (r *UserRepository) CreateUser(ctx context.Context, u *user.User) error {
-	const q = `INSERT INTO users (email, password_hash, username, verified)
-				VALUES ($1, $2, $3, $4)
-				RETURNING id, created_at
-			`
+	const q = `
+        INSERT INTO users (email, username, verified)
+        VALUES ($1, $2, $3)
+        RETURNING id, created_at
+    `
 
 	return r.pool.QueryRow(
-        ctx,
-        q,
-        u.Email,
-        u.PasswordHash,
-        u.Username,
-        u.Verified,
-    ).Scan(&u.ID, &u.CreatedAt)
+		ctx,
+		q,
+		u.Email,
+		u.Username,
+		u.Verified,
+	).Scan(&u.ID, &u.CreatedAt)
 }
 
 func (r *UserRepository) GetUserByEmail(ctx context.Context, email string) (*user.User, error) {
-	const q = `SELECT id, email, password_hash, username, verified, created_at FROM users WHERE email = $1`
+	const q = `
+        SELECT id, email, username, verified, created_at
+        FROM users
+        WHERE email = $1
+    `
+
 	var u user.User
 	err := r.pool.QueryRow(ctx, q, email).Scan(
 		&u.ID,
 		&u.Email,
-		&u.PasswordHash,
 		&u.Username,
 		&u.Verified,
 		&u.CreatedAt,
 	)
-
-	if err!=nil {
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrUserNotFound
 		}
@@ -55,23 +61,24 @@ func (r *UserRepository) GetUserByEmail(ctx context.Context, email string) (*use
 	}
 
 	return &u, nil
-	
 }
 
 func (r *UserRepository) GetUserByID(ctx context.Context, id string) (*user.User, error) {
-	const q = `SELECT id, email, password_hash, username, verified, created_at FROM users WHERE id = $1`
+	const q = `
+        SELECT id, email, username, verified, created_at
+        FROM users
+        WHERE id = $1
+    `
 
 	var u user.User
-	err:= r.pool.QueryRow(ctx, q, id).Scan(
+	err := r.pool.QueryRow(ctx, q, id).Scan(
 		&u.ID,
 		&u.Email,
-		&u.PasswordHash,
 		&u.Username,
 		&u.Verified,
 		&u.CreatedAt,
 	)
-
-	if err!=nil {
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrUserNotFound
 		}
@@ -79,4 +86,167 @@ func (r *UserRepository) GetUserByID(ctx context.Context, id string) (*user.User
 	}
 
 	return &u, nil
+}
+
+type OTPChallenge struct {
+	ID         string
+	Email      string
+	OTPHash    string
+	Purpose    string
+	Attempts   int
+	ExpiresAt  time.Time
+	ConsumedAt *time.Time
+	CreatedAt  time.Time
+}
+
+func (r *UserRepository) CreateOTPChallenge(
+	ctx context.Context,
+	email, otpHash string,
+	expiresAt time.Time,
+) error {
+	const q = `
+        INSERT INTO email_otp_challenges (email, otp_hash, purpose, expires_at)
+        VALUES ($1, $2, 'login', $3)
+    `
+	_, err := r.pool.Exec(ctx, q, email, otpHash, expiresAt)
+	return err
+}
+
+func (r *UserRepository) GetLatestActiveOTPChallenge(ctx context.Context, email string) (*OTPChallenge, error) {
+	const q = `
+        SELECT id, email, otp_hash, purpose, attempts, expires_at, consumed_at, created_at
+        FROM email_otp_challenges
+        WHERE email = $1
+          AND consumed_at IS NULL
+          AND expires_at > NOW()
+        ORDER BY created_at DESC
+        LIMIT 1
+    `
+	var c OTPChallenge
+	err := r.pool.QueryRow(ctx, q, email).Scan(
+		&c.ID, &c.Email, &c.OTPHash, &c.Purpose, &c.Attempts, &c.ExpiresAt, &c.ConsumedAt, &c.CreatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrUserNotFound
+		}
+		return nil, err
+	}
+	return &c, nil
+}
+
+func (r *UserRepository) IncrementOTPAttempts(ctx context.Context, id string) error {
+	_, err := r.pool.Exec(ctx, `UPDATE email_otp_challenges SET attempts = attempts + 1 WHERE id = $1`, id)
+	return err
+}
+
+func (r *UserRepository) ConsumeOTPChallenge(ctx context.Context, id string) error {
+	_, err := r.pool.Exec(ctx, `UPDATE email_otp_challenges SET consumed_at = NOW() WHERE id = $1`, id)
+	return err
+}
+
+func (r *UserRepository) GetOrCreateUserByEmail(ctx context.Context, email string) (*user.User, error) {
+	u, err := r.GetUserByEmail(ctx, email)
+	if err == nil {
+		return u, nil
+	}
+	if !errors.Is(err, ErrUserNotFound) {
+		return nil, err
+	}
+
+	const q = `
+        INSERT INTO users (email, username, verified)
+        VALUES ($1, '', TRUE)
+        RETURNING id, email, username, verified, created_at
+    `
+	var nu user.User
+	err = r.pool.QueryRow(ctx, q, email).Scan(
+		&nu.ID, &nu.Email, &nu.Username, &nu.Verified, &nu.CreatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return &nu, nil
+}
+
+func (r *UserRepository) UpsertOAuthIdentity(
+	ctx context.Context,
+	userID, provider, providerUserID, providerEmail string,
+) error {
+	const q = `
+        INSERT INTO oauth_identities (user_id, provider, provider_user_id, provider_email)
+        VALUES ($1, $2, $3, $4)
+        ON CONFLICT (provider, provider_user_id)
+        DO UPDATE SET provider_email = EXCLUDED.provider_email
+    `
+	_, err := r.pool.Exec(ctx, q, userID, provider, providerUserID, providerEmail)
+	return err
+}
+
+func (r *UserRepository) GetUserByOAuthIdentity(
+	ctx context.Context,
+	provider, providerUserID string,
+) (*user.User, error) {
+	const q = `
+        SELECT u.id, u.email, u.username, u.verified, u.created_at
+        FROM oauth_identities oi
+        JOIN users u ON u.id = oi.user_id
+        WHERE oi.provider = $1 AND oi.provider_user_id = $2
+    `
+	var u user.User
+	err := r.pool.QueryRow(ctx, q, provider, providerUserID).Scan(
+		&u.ID, &u.Email, &u.Username, &u.Verified, &u.CreatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrUserNotFound
+		}
+		return nil, err
+	}
+	return &u, nil
+}
+
+func hashToken(raw string) string {
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:])
+}
+
+func (r *UserRepository) CreateSession(ctx context.Context, userID, refreshTokenRaw, userAgent, ip string, expiresAt time.Time) error {
+	const q = `
+        INSERT INTO auth_sessions (user_id, refresh_token_hash, expires_at, user_agent, ip)
+        VALUES ($1, $2, $3, $4, $5)
+    `
+	_, err := r.pool.Exec(ctx, q, userID, hashToken(refreshTokenRaw), expiresAt, userAgent, ip)
+	return err
+}
+
+func (r *UserRepository) RevokeSessionByRefreshToken(ctx context.Context, refreshTokenRaw string) error {
+	const q = `
+        UPDATE auth_sessions
+        SET revoked_at = NOW()
+        WHERE refresh_token_hash = $1 AND revoked_at IS NULL
+    `
+	_, err := r.pool.Exec(ctx, q, hashToken(refreshTokenRaw))
+	return err
+}
+
+func (r *UserRepository) GetSessionUserID(ctx context.Context, refreshTokenRaw string) (string, error) {
+	const q = `
+        SELECT user_id
+        FROM auth_sessions
+        WHERE refresh_token_hash = $1
+          AND revoked_at IS NULL
+          AND expires_at > NOW()
+        ORDER BY created_at DESC
+        LIMIT 1
+    `
+	var userID string
+	err := r.pool.QueryRow(ctx, q, hashToken(refreshTokenRaw)).Scan(&userID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", ErrUserNotFound
+		}
+		return "", err
+	}
+	return userID, nil
 }
