@@ -26,7 +26,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	pool, err := postgres.NewPool(ctx, cfg)
+	pool, err := postgres.NewPool(ctx, cfg.PostgresURL)
 	if err != nil {
 		log.Fatalf("postgres connection failed: %v", err)
 	}
