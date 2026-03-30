@@ -10,7 +10,8 @@ import (
 
 	"github.com/RajThak-998/rhy/backend/internal/auth"
 	"github.com/RajThak-998/rhy/backend/internal/config"
-	"github.com/RajThak-998/rhy/backend/internal/postgres"
+	"github.com/RajThak-998/rhy/backend/internal/user"
+	"github.com/RajThak-998/rhy/backend/pkg/postgres"
 	"github.com/joho/godotenv"
 )
 
@@ -31,7 +32,7 @@ func main() {
 	}
 	defer pool.Close()
 
-	repo := postgres.NewUserRepository(pool)
+	repo := user.NewUserRepository(pool)
 	jwtIssuer := auth.NewJWTIssuer(cfg.JWTSecret)
 	mailer := auth.NewSMTPMailer(
 		cfg.SMTPHost,

@@ -1,10 +1,23 @@
-CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+DROP TABLE users;
+
+CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 
 CREATE TABLE IF NOT EXISTS users (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    email TEXT UNIQUE NOT NULL,
-    username TEXT,
-    verified BOOLEAN DEFAULT FALSE,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    email_hash TEXT UNIQUE NOT NULL,
+    alias TEXT UNIQUE NOT NULL, 
+    elo INT DEFAULT 100,
+    wins INT DEFAULT 0,
+    losses INT DEFAULT 0,
+    total_battles INT DEFAULT 0,
+    win_streak INT DEFAULT 0,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    last_active TIMESTAMPTZ,
+    banned_at TIMESTAMPTZ,
+    shadow_ban BOOLEAN DEFAULT FALSE,
+    title TEXT DEFAULT 'Newcomer',
+    verified BOOLEAN DEFAULT FALSE
 );
+
+
+CREATE INDEX idx_users_elo ON users (elo DESC) WHERE banned_at IS NULL;

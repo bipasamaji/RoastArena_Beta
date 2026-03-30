@@ -1,4 +1,4 @@
-package postgres
+package user
 
 import (
 	"context"
@@ -7,7 +7,6 @@ import (
 	"errors"
 	"time"
 
-	"github.com/RajThak-998/rhy/backend/internal/user"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -22,9 +21,9 @@ func NewUserRepository(pool *pgxpool.Pool) *UserRepository {
 	return &UserRepository{pool: pool}
 }
 
-func (r *UserRepository) CreateUser(ctx context.Context, u *user.User) error {
+func (r *UserRepository) CreateUser(ctx context.Context, u *User) error {
 	const q = `
-        INSERT INTO users (email, username, verified)
+        INSERT INTO users (EmailHash, Alias, verified)
         VALUES ($1, $2, $3)
         RETURNING id, created_at
     `
@@ -32,24 +31,24 @@ func (r *UserRepository) CreateUser(ctx context.Context, u *user.User) error {
 	return r.pool.QueryRow(
 		ctx,
 		q,
-		u.Email,
-		u.Username,
+		u.EmailHash,
+		u.Alias,
 		u.Verified,
 	).Scan(&u.ID, &u.CreatedAt)
 }
 
-func (r *UserRepository) GetUserByEmail(ctx context.Context, email string) (*user.User, error) {
+func (r *UserRepository) GetUserByEmail(ctx context.Context, EmailHash string) (*User, error) {
 	const q = `
-        SELECT id, email, username, verified, created_at
-        FROM users
-        WHERE email = $1
-    `
+		SELECT id, EmailHash, Alias, verified, created_at
+		FROM users
+		WHERE EmailHash = $1
+	`
 
-	var u user.User
-	err := r.pool.QueryRow(ctx, q, email).Scan(
+	var u User
+	err := r.pool.QueryRow(ctx, q, EmailHash).Scan(
 		&u.ID,
-		&u.Email,
-		&u.Username,
+		&u.EmailHash,
+		&u.Alias,
 		&u.Verified,
 		&u.CreatedAt,
 	)
@@ -63,18 +62,18 @@ func (r *UserRepository) GetUserByEmail(ctx context.Context, email string) (*use
 	return &u, nil
 }
 
-func (r *UserRepository) GetUserByID(ctx context.Context, id string) (*user.User, error) {
+func (r *UserRepository) GetUserByID(ctx context.Context, id string) (*User, error) {
 	const q = `
-        SELECT id, email, username, verified, created_at
-        FROM users
-        WHERE id = $1
-    `
+		SELECT id, EmailHash, Alias, verified, created_at
+		FROM users
+		WHERE id = $1
+	`
 
-	var u user.User
+	var u User
 	err := r.pool.QueryRow(ctx, q, id).Scan(
 		&u.ID,
-		&u.Email,
-		&u.Username,
+		&u.EmailHash,
+		&u.Alias,
 		&u.Verified,
 		&u.CreatedAt,
 	)
@@ -90,7 +89,7 @@ func (r *UserRepository) GetUserByID(ctx context.Context, id string) (*user.User
 
 type OTPChallenge struct {
 	ID         string
-	Email      string
+	EmailHash  string
 	OTPHash    string
 	Purpose    string
 	Attempts   int
@@ -101,30 +100,30 @@ type OTPChallenge struct {
 
 func (r *UserRepository) CreateOTPChallenge(
 	ctx context.Context,
-	email, otpHash string,
+	EmailHash, otpHash string,
 	expiresAt time.Time,
 ) error {
 	const q = `
-        INSERT INTO email_otp_challenges (email, otp_hash, purpose, expires_at)
+        INSERT INTO email_otp_challenges (EmailHash, otp_hash, purpose, expires_at)
         VALUES ($1, $2, 'login', $3)
     `
-	_, err := r.pool.Exec(ctx, q, email, otpHash, expiresAt)
+	_, err := r.pool.Exec(ctx, q, EmailHash, otpHash, expiresAt)
 	return err
 }
 
-func (r *UserRepository) GetLatestActiveOTPChallenge(ctx context.Context, email string) (*OTPChallenge, error) {
+func (r *UserRepository) GetLatestActiveOTPChallenge(ctx context.Context, EmailHash string) (*OTPChallenge, error) {
 	const q = `
-        SELECT id, email, otp_hash, purpose, attempts, expires_at, consumed_at, created_at
+        SELECT id, EmailHash, otp_hash, purpose, attempts, expires_at, consumed_at, created_at
         FROM email_otp_challenges
-        WHERE email = $1
+        WHERE EmailHash = $1
           AND consumed_at IS NULL
           AND expires_at > NOW()
         ORDER BY created_at DESC
         LIMIT 1
     `
 	var c OTPChallenge
-	err := r.pool.QueryRow(ctx, q, email).Scan(
-		&c.ID, &c.Email, &c.OTPHash, &c.Purpose, &c.Attempts, &c.ExpiresAt, &c.ConsumedAt, &c.CreatedAt,
+	err := r.pool.QueryRow(ctx, q, EmailHash).Scan(
+		&c.ID, &c.EmailHash, &c.OTPHash, &c.Purpose, &c.Attempts, &c.ExpiresAt, &c.ConsumedAt, &c.CreatedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -145,8 +144,8 @@ func (r *UserRepository) ConsumeOTPChallenge(ctx context.Context, id string) err
 	return err
 }
 
-func (r *UserRepository) GetOrCreateUserByEmail(ctx context.Context, email string) (*user.User, error) {
-	u, err := r.GetUserByEmail(ctx, email)
+func (r *UserRepository) GetOrCreateUserByEmail(ctx context.Context, EmailHash string) (*User, error) {
+	u, err := r.GetUserByEmail(ctx, EmailHash)
 	if err == nil {
 		return u, nil
 	}
@@ -155,13 +154,13 @@ func (r *UserRepository) GetOrCreateUserByEmail(ctx context.Context, email strin
 	}
 
 	const q = `
-        INSERT INTO users (email, username, verified)
-        VALUES ($1, '', TRUE)
-        RETURNING id, email, username, verified, created_at
-    `
-	var nu user.User
-	err = r.pool.QueryRow(ctx, q, email).Scan(
-		&nu.ID, &nu.Email, &nu.Username, &nu.Verified, &nu.CreatedAt,
+		INSERT INTO users (EmailHash, Alias, verified)
+		VALUES ($1, '', TRUE)
+		RETURNING id, EmailHash, Alias, verified, created_at
+	`
+	var nu User
+	err = r.pool.QueryRow(ctx, q, EmailHash).Scan(
+		&nu.ID, &nu.EmailHash, &nu.Alias, &nu.Verified, &nu.CreatedAt,
 	)
 	if err != nil {
 		return nil, err
@@ -186,16 +185,16 @@ func (r *UserRepository) UpsertOAuthIdentity(
 func (r *UserRepository) GetUserByOAuthIdentity(
 	ctx context.Context,
 	provider, providerUserID string,
-) (*user.User, error) {
+) (*User, error) {
 	const q = `
-        SELECT u.id, u.email, u.username, u.verified, u.created_at
-        FROM oauth_identities oi
-        JOIN users u ON u.id = oi.user_id
-        WHERE oi.provider = $1 AND oi.provider_user_id = $2
-    `
-	var u user.User
+		SELECT u.id, u.EmailHash, u.Alias, u.verified, u.created_at
+		FROM oauth_identities oi
+		JOIN users u ON u.id = oi.user_id
+		WHERE oi.provider = $1 AND oi.provider_user_id = $2
+	`
+	var u User
 	err := r.pool.QueryRow(ctx, q, provider, providerUserID).Scan(
-		&u.ID, &u.Email, &u.Username, &u.Verified, &u.CreatedAt,
+		&u.ID, &u.EmailHash, &u.Alias, &u.Verified, &u.CreatedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {

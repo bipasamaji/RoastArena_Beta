@@ -1,25 +1,10 @@
 -- 002_auth_passwordless.sql
-CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
--- Fail early with a clear message if 001_users.sql was not applied.
-DO $$
-BEGIN
-    IF to_regclass('public.users') IS NULL THEN
-        RAISE EXCEPTION 'users table does not exist. Apply 001_users.sql before 002_auth_passwordless.sql';
-    END IF;
-END $$;
-
--- Move users table from password-based to passwordless-compatible.
-ALTER TABLE users
-    DROP COLUMN IF EXISTS password_hash;
-
-ALTER TABLE users
-    ALTER COLUMN username DROP NOT NULL;
 
 -- Email OTP challenges
 CREATE TABLE IF NOT EXISTS email_otp_challenges (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    email TEXT NOT NULL,
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),                                                                                              
+    email_hash TEXT NOT NULL,
     otp_hash TEXT NOT NULL,
     purpose TEXT NOT NULL DEFAULT 'login',
     attempts INT NOT NULL DEFAULT 0,
@@ -29,15 +14,15 @@ CREATE TABLE IF NOT EXISTS email_otp_challenges (
 );
 
 CREATE INDEX IF NOT EXISTS idx_email_otp_email_created_at
-    ON email_otp_challenges(email, created_at DESC);
+    ON email_otp_challenges(email_hash, created_at DESC);
 
 -- OAuth provider linkage
 CREATE TABLE IF NOT EXISTS oauth_identities (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    provider TEXT NOT NULL CHECK (provider IN ('google', 'github')),
+    provider TEXT NOT NULL CHECK (provider IN ('google')),
     provider_user_id TEXT NOT NULL,
-    provider_email TEXT,
+    provider_email_hash TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     UNIQUE (provider, provider_user_id)
 );

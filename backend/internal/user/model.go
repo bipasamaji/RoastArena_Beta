@@ -1,11 +1,24 @@
 package user
 
-import "time"
+import (
+	"time"
+
+	"github.com/google/uuid"
+)
 
 type User struct {
-    ID        string
-    Email     string
-    Username  string
-    Verified  bool
-    CreatedAt time.Time
+    ID  uuid.UUID
+    EmailHash   string
+    Alias   string
+    Elo int
+    Wins    int
+    Losses  int
+    TotalBattles    int
+    WinStreak   int
+    CreatedAt   time.Time
+    LastActive  *time.Time
+    BannedAt    *time.Time
+    ShadowBan   bool
+    Title   string
+    Verified    bool
 }

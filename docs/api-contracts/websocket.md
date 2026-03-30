@@ -1,0 +1,1 @@
+### Define every message type (e.g., battle:start, vote:result) so you don't get confused when coding the frontend.
