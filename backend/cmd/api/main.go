@@ -10,7 +10,8 @@ import (
 
 	"github.com/RajThak-998/rhy/backend/internal/auth"
 	"github.com/RajThak-998/rhy/backend/internal/config"
-	"github.com/RajThak-998/rhy/backend/internal/postgres"
+	"github.com/RajThak-998/rhy/backend/internal/user"
+	"github.com/RajThak-998/rhy/backend/pkg/postgres"
 	"github.com/joho/godotenv"
 )
 
@@ -25,13 +26,13 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	pool, err := postgres.NewPool(ctx, cfg)
+	pool, err := postgres.NewPool(ctx, cfg.PostgresURL)
 	if err != nil {
 		log.Fatalf("postgres connection failed: %v", err)
 	}
 	defer pool.Close()
 
-	repo := postgres.NewUserRepository(pool)
+	repo := user.NewUserRepository(pool)
 	jwtIssuer := auth.NewJWTIssuer(cfg.JWTSecret)
 	mailer := auth.NewSMTPMailer(
 		cfg.SMTPHost,

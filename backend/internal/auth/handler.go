@@ -20,11 +20,9 @@ func NewHandler(svc *Service, google *GoogleOAuth) *Handler {
 
 func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/auth/email/request-otp", h.requestOTP)
-	mux.HandleFunc("/auth/email/verify-otp", h.verifyOTP)
-
+	mux.HandleFunc("/auth/email/verify-otp", h.verifyOTP)					
 	mux.HandleFunc("/auth/oauth/google/start", h.googleStart)
 	mux.HandleFunc("/auth/oauth/google/callback", h.googleCallback)
-
 	mux.HandleFunc("/auth/refresh", h.refresh)
 	mux.HandleFunc("/auth/logout", h.logout)
 }
@@ -198,13 +196,13 @@ func (h *Handler) googleCallback(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "auth failed", http.StatusUnauthorized)
 			return
 		}
-		if err := h.svc.repo.UpsertOAuthIdentity(r.Context(), u.ID, "google", info.Sub, info.Email); err != nil {
+		if err := h.svc.repo.UpsertOAuthIdentity(r.Context(), u.ID.String(), "google", info.Sub, info.Email); err != nil {
 			http.Error(w, "auth failed", http.StatusInternalServerError)
 			return
 		}
 	}
 
-	access, err := h.svc.tokens.NewAccessToken(u.ID, u.Email, h.svc.accessTTL)
+	access, err := h.svc.tokens.NewAccessToken(u.ID.String(), u.EmailHash, h.svc.accessTTL)
 	if err != nil {
 		http.Error(w, "token failed", http.StatusInternalServerError)
 		return
@@ -214,7 +212,7 @@ func (h *Handler) googleCallback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "token failed", http.StatusInternalServerError)
 		return
 	}
-	if err := h.svc.repo.CreateSession(r.Context(), u.ID, refresh, r.UserAgent(), r.RemoteAddr, time.Now().Add(h.svc.refreshTTL)); err != nil {
+	if err := h.svc.repo.CreateSession(r.Context(), u.ID.String(), refresh, r.UserAgent(), r.RemoteAddr, time.Now().Add(h.svc.refreshTTL)); err != nil {
 		http.Error(w, "session failed", http.StatusInternalServerError)
 		return
 	}

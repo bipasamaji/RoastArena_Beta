@@ -8,11 +8,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/RajThak-998/rhy/backend/internal/postgres"
+	"github.com/RajThak-998/rhy/backend/internal/user"
 )
 
 type Service struct {
-	repo   *postgres.UserRepository
+	repo   *user.UserRepository
 	mailer Mailer
 	tokens TokenIssuer
 
@@ -24,7 +24,7 @@ type Service struct {
 }
 
 func NewService(
-	repo *postgres.UserRepository,
+	repo *user.UserRepository,
 	mailer Mailer,
 	tokens TokenIssuer,
 	otpTTL, accessTTL, refreshTTL time.Duration,
@@ -135,7 +135,7 @@ func (s *Service) VerifyEmailOTP(
 		return "", "", err
 	}
 
-	accessToken, err = s.tokens.NewAccessToken(u.ID, u.Email, s.accessTTL)
+	accessToken, err = s.tokens.NewAccessToken(u.ID.String(), u.EmailHash, s.accessTTL)
 	if err != nil {
 		log.Printf("auth otp verify failed email=%s reason=access_token err=%v", maskedEmail, err)
 		return "", "", err
@@ -147,7 +147,7 @@ func (s *Service) VerifyEmailOTP(
 		return "", "", err
 	}
 
-	if err := s.repo.CreateSession(ctx, u.ID, refreshToken, userAgent, ip, time.Now().Add(s.refreshTTL)); err != nil {
+	if err := s.repo.CreateSession(ctx, u.ID.String(), refreshToken, userAgent, ip, time.Now().Add(s.refreshTTL)); err != nil {
 		log.Printf("auth otp verify failed email=%s reason=create_session err=%v", maskedEmail, err)
 		return "", "", err
 	}
