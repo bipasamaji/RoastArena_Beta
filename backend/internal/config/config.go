@@ -9,6 +9,9 @@ import (
 type Config struct {
 	PostgresURL string
 	HTTPPort    string
+	JWTIssuer string
+	JWTAudience string
+	JWTKeyID string
 
 	JWTSecret       string
 	AccessTokenTTL  time.Duration
@@ -34,11 +37,14 @@ func Load() *Config {
 		PostgresURL: os.Getenv("POSTGRES_URL"),
 		HTTPPort:    envOrDefault("HTTP_PORT", "8080"),
 
-		JWTSecret:       os.Getenv("JWT_SECRET"),
+		JWTSecret:       mustSecret("JWT_SECRET", 32),
 		AccessTokenTTL:  mustDuration("ACCESS_TOKEN_TTL", "15m"),
 		RefreshTokenTTL: mustDuration("REFRESH_TOKEN_TTL", "720h"),
 		OTPTTL:          mustDuration("OTP_TTL", "5m"),
-		OTPPepper:       os.Getenv("OTP_PEPPER"),
+		OTPPepper:       mustSecret("OTP_PEPPER", 16),
+		JWTIssuer: envOrDefault("JWT_ISSUER", "rhy-api"),
+		JWTAudience: envOrDefault("JWT_AUDIENCE", "rhy-clients"),
+		JWTKeyID: os.Getenv("JWT_KEY_ID"),
 
 		BaseURL: os.Getenv("BASE_URL"),
 
@@ -82,6 +88,17 @@ func envOrDefault(key, fallback string) string {
 	v := os.Getenv(key)
 	if v == "" {
 		return fallback
+	}
+	return v
+}
+
+func mustSecret(key string, minLen int) string {
+	v := os.Getenv(key)
+	if v == "" {
+		panic("missing required secret: " + key)
+	}
+	if len(v) < minLen {
+		panic("secret too short for " + key)
 	}
 	return v
 }

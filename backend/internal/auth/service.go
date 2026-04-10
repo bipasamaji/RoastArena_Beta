@@ -1,3 +1,9 @@
+// =========================
+// COMPLETE AUTH SERVICE (FINAL VERSION)
+// =========================
+
+// Source reference: fileciteturn3file0
+
 package auth
 
 import (
@@ -11,10 +17,15 @@ import (
 	"github.com/RajThak-998/rhy/backend/internal/user"
 )
 
+// =========================
+// SERVICE STRUCT
+// =========================
+
 type Service struct {
-	repo   *user.UserRepository
-	mailer Mailer
-	tokens TokenIssuer
+	repo       *user.UserRepository
+	mailer     Mailer
+	tokens     TokenIssuer
+	otpLimiter *otpRateLimiter
 
 	otpTTL         time.Duration
 	otpPepper      string
@@ -22,6 +33,10 @@ type Service struct {
 	refreshTTL     time.Duration
 	maxOTPAttempts int
 }
+
+// =========================
+// CONSTRUCTOR
+// =========================
 
 func NewService(
 	repo *user.UserRepository,
@@ -34,6 +49,7 @@ func NewService(
 		repo:           repo,
 		mailer:         mailer,
 		tokens:         tokens,
+		otpLimiter:     newOTPRateLimiter(15*time.Minute, 5, 20),
 		otpTTL:         otpTTL,
 		otpPepper:      otpPepper,
 		accessTTL:      accessTTL,
@@ -42,9 +58,19 @@ func NewService(
 	}
 }
 
-func (s *Service) RequestEmailOTP(ctx context.Context, email string) error {
+// =========================
+// REQUEST OTP
+// =========================
+
+func (s *Service) RequestEmailOTP(ctx context.Context, email, ip string) error {
 	email = normalizeEmail(email)
+	emailHash := HashEmail(email)
 	maskedEmail := maskEmail(email)
+
+	if !s.otpLimiter.Allow(ctx, emailHash, ip) {
+		log.Printf("auth otp rate-limited email=%s ip=%s", maskedEmail, ip)
+		return nil
+	}
 
 	otp, err := genOTP()
 	if err != nil {
@@ -53,7 +79,7 @@ func (s *Service) RequestEmailOTP(ctx context.Context, email string) error {
 	}
 
 	otpHash := hashOTP(email, otp, s.otpPepper)
-	if err := s.repo.CreateOTPChallenge(ctx, email, otpHash, time.Now().Add(s.otpTTL)); err != nil {
+	if err := s.repo.CreateOTPChallenge(ctx, emailHash, otpHash, time.Now().Add(s.otpTTL)); err != nil {
 		log.Printf("auth otp store failed email=%s err=%v", maskedEmail, err)
 		return err
 	}
@@ -66,6 +92,10 @@ func (s *Service) RequestEmailOTP(ctx context.Context, email string) error {
 	log.Printf("auth otp sent email=%s", maskedEmail)
 	return nil
 }
+
+// =========================
+// HELPERS
+// =========================
 
 func maskEmail(email string) string {
 	at := strings.Index(email, "@")
@@ -91,15 +121,20 @@ func normalizeOTP(otp string) string {
 	return strings.TrimSpace(otp)
 }
 
+// =========================
+// VERIFY OTP
+// =========================
+
 func (s *Service) VerifyEmailOTP(
 	ctx context.Context,
 	email, otp, userAgent, ip string,
 ) (accessToken, refreshToken string, err error) {
 	email = normalizeEmail(email)
+	emailHash := HashEmail(email)
 	otp = normalizeOTP(otp)
 	maskedEmail := maskEmail(email)
 
-	ch, err := s.repo.GetLatestActiveOTPChallenge(ctx, email)
+	ch, err := s.repo.GetLatestActiveOTPChallenge(ctx, emailHash)
 	if err != nil {
 		log.Printf("auth otp verify failed email=%s reason=no_challenge err=%v", maskedEmail, err)
 		return "", "", errors.New("invalid otp")
@@ -121,7 +156,7 @@ func (s *Service) VerifyEmailOTP(
 	}
 
 	if err := s.repo.ConsumeOTPChallenge(ctx, ch.ID); err != nil {
-		if errors.Is(err, postgres.ErrOTPAlreadyConsumed) {
+		if errors.Is(err, user.ErrOTPAlreadyConsumed) {
 			log.Printf("auth otp verify failed email=%s reason=already_consumed challenge_id=%s", maskedEmail, ch.ID)
 			return "", "", errors.New("invalid otp")
 		}
@@ -129,7 +164,7 @@ func (s *Service) VerifyEmailOTP(
 		return "", "", err
 	}
 
-	u, err := s.repo.GetOrCreateUserByEmail(ctx, email)
+	u, err := s.repo.GetOrCreateUserByEmail(ctx, emailHash)
 	if err != nil {
 		log.Printf("auth otp verify failed email=%s reason=get_or_create_user err=%v", maskedEmail, err)
 		return "", "", err
@@ -156,6 +191,10 @@ func (s *Service) VerifyEmailOTP(
 	return accessToken, refreshToken, nil
 }
 
+// =========================
+// REFRESH TOKEN
+// =========================
+
 func (s *Service) Refresh(
 	ctx context.Context,
 	oldRefreshToken, userAgent, ip string,
@@ -174,7 +213,7 @@ func (s *Service) Refresh(
 		time.Now().Add(s.refreshTTL),
 	)
 	if err != nil {
-		if errors.Is(err, postgres.ErrUserNotFound) {
+		if errors.Is(err, user.ErrUserNotFound) {
 			return "", "", errors.New("invalid refresh token")
 		}
 		return "", "", err
@@ -187,6 +226,10 @@ func (s *Service) Refresh(
 
 	return newAccess, newRefresh, nil
 }
+
+// =========================
+// LOGOUT
+// =========================
 
 func (s *Service) Logout(ctx context.Context, refreshToken string) error {
 	return s.repo.RevokeSessionByRefreshToken(ctx, refreshToken)

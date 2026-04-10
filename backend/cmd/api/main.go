@@ -33,7 +33,12 @@ func main() {
 	defer pool.Close()
 
 	repo := user.NewUserRepository(pool)
-	jwtIssuer := auth.NewJWTIssuer(cfg.JWTSecret)
+	jwtIssuer := auth.NewJWTIssuer(
+				cfg.JWTSecret,
+				cfg.JWTIssuer,
+				cfg.JWTAudience,
+				cfg.JWTKeyID,
+)
 	mailer := auth.NewSMTPMailer(
 		cfg.SMTPHost,
 		cfg.SMTPPort,

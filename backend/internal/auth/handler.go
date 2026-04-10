@@ -3,6 +3,7 @@ package auth
 import (
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/mail"
 	"strings"
@@ -20,7 +21,7 @@ func NewHandler(svc *Service, google *GoogleOAuth) *Handler {
 
 func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/auth/email/request-otp", h.requestOTP)
-	mux.HandleFunc("/auth/email/verify-otp", h.verifyOTP)					
+	mux.HandleFunc("/auth/email/verify-otp", h.verifyOTP)
 	mux.HandleFunc("/auth/oauth/google/start", h.googleStart)
 	mux.HandleFunc("/auth/oauth/google/callback", h.googleCallback)
 	mux.HandleFunc("/auth/refresh", h.refresh)
@@ -31,14 +32,68 @@ type requestOTPInput struct {
 	Email string `json:"email"`
 }
 
+func clientIP(r *http.Request) string {
+	remoteIP := remoteAddrIP(r.RemoteAddr)
+	if remoteIP == "" {
+		return ""
+	}
+
+	// Only trust forwarded headers when request came through a trusted proxy.
+	if isTrustedProxyIP(remoteIP) {
+		if ip := firstForwardedIP(r.Header.Get("X-Forwarded-For")); ip != "" {
+			return ip
+		}
+		if ip := strings.TrimSpace(r.Header.Get("X-Real-IP")); net.ParseIP(ip) != nil {
+			return ip
+		}
+	}
+
+	return remoteIP
+}
+
+func remoteAddrIP(remoteAddr string) string {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		if net.ParseIP(strings.TrimSpace(remoteAddr)) != nil {
+			return strings.TrimSpace(remoteAddr)
+		}
+		return ""
+	}
+	if net.ParseIP(host) == nil {
+		return ""
+	}
+	return host
+}
+
+func firstForwardedIP(xff string) string {
+	if strings.TrimSpace(xff) == "" {
+		return ""
+	}
+	parts := strings.Split(xff, ",")
+	for _, p := range parts {
+		ip := strings.TrimSpace(p)
+		if net.ParseIP(ip) != nil {
+			return ip
+		}
+	}
+	return ""
+}
+
+func isTrustedProxyIP(ip string) bool {
+	parsed := net.ParseIP(ip)
+	if parsed == nil {
+		return false
+	}
+	return parsed.IsLoopback() || parsed.IsPrivate()
+}
+
 func (h *Handler) requestOTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
-	// Limit body size to reduce abuse/noisy payloads.
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1 MB
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	defer r.Body.Close()
 
 	var in requestOTPInput
@@ -49,7 +104,6 @@ func (h *Handler) requestOTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad payload", http.StatusBadRequest)
 		return
 	}
-	// Reject trailing garbage after valid JSON object.
 	if err := dec.Decode(&struct{}{}); err != io.EOF {
 		http.Error(w, "bad payload", http.StatusBadRequest)
 		return
@@ -65,8 +119,7 @@ func (h *Handler) requestOTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Keep generic success response to avoid account enumeration.
-	_ = h.svc.RequestEmailOTP(r.Context(), email)
+	_ = h.svc.RequestEmailOTP(r.Context(), email, clientIP(r))
 	w.WriteHeader(http.StatusAccepted)
 	_, _ = w.Write([]byte("{\"status\":\"ok\"}"))
 }
@@ -86,7 +139,7 @@ func (h *Handler) verifyOTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad payload", http.StatusBadRequest)
 		return
 	}
-	access, refresh, err := h.svc.VerifyEmailOTP(r.Context(), in.Email, in.OTP, r.UserAgent(), r.RemoteAddr)
+	access, refresh, err := h.svc.VerifyEmailOTP(r.Context(), in.Email, in.OTP, r.UserAgent(), clientIP(r))
 	if err != nil {
 		http.Error(w, "invalid otp", http.StatusUnauthorized)
 		return
@@ -113,7 +166,7 @@ func (h *Handler) refresh(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "missing refresh token", http.StatusUnauthorized)
 		return
 	}
-	access, refresh, err := h.svc.Refresh(r.Context(), c.Value, r.UserAgent(), r.RemoteAddr)
+	access, refresh, err := h.svc.Refresh(r.Context(), c.Value, r.UserAgent(), clientIP(r))
 	if err != nil {
 		http.Error(w, "invalid refresh token", http.StatusUnauthorized)
 		return
@@ -187,16 +240,17 @@ func (h *Handler) googleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Existing by provider link
+	oauthEmail := normalizeEmail(info.Email)
+	oauthEmailHash := HashEmail(oauthEmail)
+
 	u, err := h.svc.repo.GetUserByOAuthIdentity(r.Context(), "google", info.Sub)
 	if err != nil {
-		// fallback by email for first-time link
-		u, err = h.svc.repo.GetOrCreateUserByEmail(r.Context(), info.Email)
+		u, err = h.svc.repo.GetOrCreateUserByEmail(r.Context(), oauthEmailHash)
 		if err != nil {
 			http.Error(w, "auth failed", http.StatusUnauthorized)
 			return
 		}
-		if err := h.svc.repo.UpsertOAuthIdentity(r.Context(), u.ID.String(), "google", info.Sub, info.Email); err != nil {
+		if err := h.svc.repo.UpsertOAuthIdentity(r.Context(), u.ID.String(), "google", info.Sub, oauthEmailHash); err != nil {
 			http.Error(w, "auth failed", http.StatusInternalServerError)
 			return
 		}
@@ -212,7 +266,7 @@ func (h *Handler) googleCallback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "token failed", http.StatusInternalServerError)
 		return
 	}
-	if err := h.svc.repo.CreateSession(r.Context(), u.ID.String(), refresh, r.UserAgent(), r.RemoteAddr, time.Now().Add(h.svc.refreshTTL)); err != nil {
+	if err := h.svc.repo.CreateSession(r.Context(), u.ID.String(), refresh, r.UserAgent(), clientIP(r), time.Now().Add(h.svc.refreshTTL)); err != nil {
 		http.Error(w, "session failed", http.StatusInternalServerError)
 		return
 	}
@@ -220,6 +274,15 @@ func (h *Handler) googleCallback(w http.ResponseWriter, r *http.Request) {
 		Name:     "refresh_token",
 		Value:    refresh,
 		Path:     "/",
+		HttpOnly: true,
+		Secure:   true,
+		SameSite: http.SameSiteLaxMode,
+	})
+	http.SetCookie(w, &http.Cookie{
+		Name:     "oauth_state",
+		Value:    "",
+		Path:     "/auth/oauth/google",
+		MaxAge:   -1,
 		HttpOnly: true,
 		Secure:   true,
 		SameSite: http.SameSiteLaxMode,

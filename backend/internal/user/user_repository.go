@@ -7,6 +7,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -23,12 +24,7 @@ func NewUserRepository(pool *pgxpool.Pool) *UserRepository {
 }
 
 func (r *UserRepository) CreateUser(ctx context.Context, u *User) error {
-	const q = `
-        INSERT INTO users (EmailHash, Alias, verified)
-        VALUES ($1, $2, $3)
-        RETURNING id, created_at
-    `
-
+	const q = "INSERT INTO users (email_hash, alias, verified) VALUES ($1, $2, $3) RETURNING id, created_at"
 	return r.pool.QueryRow(
 		ctx,
 		q,
@@ -38,15 +34,11 @@ func (r *UserRepository) CreateUser(ctx context.Context, u *User) error {
 	).Scan(&u.ID, &u.CreatedAt)
 }
 
-func (r *UserRepository) GetUserByEmail(ctx context.Context, EmailHash string) (*User, error) {
-	const q = `
-		SELECT id, EmailHash, Alias, verified, created_at
-		FROM users
-		WHERE EmailHash = $1
-	`
+func (r *UserRepository) GetUserByEmail(ctx context.Context, emailHash string) (*User, error) {
+	const q = "SELECT id, email_hash, alias, verified, created_at FROM users WHERE email_hash = $1"
 
 	var u User
-	err := r.pool.QueryRow(ctx, q, EmailHash).Scan(
+	err := r.pool.QueryRow(ctx, q, emailHash).Scan(
 		&u.ID,
 		&u.EmailHash,
 		&u.Alias,
@@ -64,11 +56,7 @@ func (r *UserRepository) GetUserByEmail(ctx context.Context, EmailHash string) (
 }
 
 func (r *UserRepository) GetUserByID(ctx context.Context, id string) (*User, error) {
-	const q = `
-		SELECT id, EmailHash, Alias, verified, created_at
-		FROM users
-		WHERE id = $1
-	`
+	const q = "SELECT id, email_hash, alias, verified, created_at FROM users WHERE id = $1"
 
 	var u User
 	err := r.pool.QueryRow(ctx, q, id).Scan(
@@ -101,29 +89,19 @@ type OTPChallenge struct {
 
 func (r *UserRepository) CreateOTPChallenge(
 	ctx context.Context,
-	EmailHash, otpHash string,
+	emailHash, otpHash string,
 	expiresAt time.Time,
 ) error {
-	const q = `
-        INSERT INTO email_otp_challenges (EmailHash, otp_hash, purpose, expires_at)
-        VALUES ($1, $2, 'login', $3)
-    `
-	_, err := r.pool.Exec(ctx, q, EmailHash, otpHash, expiresAt)
+	const q = "INSERT INTO email_otp_challenges (email_hash, otp_hash, purpose, expires_at) VALUES ($1, $2, 'login', $3)"
+	_, err := r.pool.Exec(ctx, q, emailHash, otpHash, expiresAt)
 	return err
 }
 
-func (r *UserRepository) GetLatestActiveOTPChallenge(ctx context.Context, EmailHash string) (*OTPChallenge, error) {
-	const q = `
-        SELECT id, EmailHash, otp_hash, purpose, attempts, expires_at, consumed_at, created_at
-        FROM email_otp_challenges
-        WHERE EmailHash = $1
-          AND consumed_at IS NULL
-          AND expires_at > NOW()
-        ORDER BY created_at DESC
-        LIMIT 1
-    `
+func (r *UserRepository) GetLatestActiveOTPChallenge(ctx context.Context, emailHash string) (*OTPChallenge, error) {
+	const q = "SELECT id, email_hash, otp_hash, purpose, attempts, expires_at, consumed_at, created_at FROM email_otp_challenges WHERE email_hash = $1 AND consumed_at IS NULL AND expires_at > NOW() ORDER BY created_at DESC LIMIT 1"
+
 	var c OTPChallenge
-	err := r.pool.QueryRow(ctx, q, EmailHash).Scan(
+	err := r.pool.QueryRow(ctx, q, emailHash).Scan(
 		&c.ID, &c.EmailHash, &c.OTPHash, &c.Purpose, &c.Attempts, &c.ExpiresAt, &c.ConsumedAt, &c.CreatedAt,
 	)
 	if err != nil {
@@ -136,17 +114,14 @@ func (r *UserRepository) GetLatestActiveOTPChallenge(ctx context.Context, EmailH
 }
 
 func (r *UserRepository) IncrementOTPAttempts(ctx context.Context, id string) error {
-	_, err := r.pool.Exec(ctx, `UPDATE email_otp_challenges SET attempts = attempts + 1 WHERE id = $1`, id)
+	_, err := r.pool.Exec(ctx, "UPDATE email_otp_challenges SET attempts = attempts + 1 WHERE id = $1", id)
 	return err
 }
 
 func (r *UserRepository) ConsumeOTPChallenge(ctx context.Context, id string) error {
 	tag, err := r.pool.Exec(
 		ctx,
-		`UPDATE email_otp_challenges
-		 SET consumed_at = NOW()
-		 WHERE id = $1
-		   AND consumed_at IS NULL`,
+		"UPDATE email_otp_challenges SET consumed_at = NOW() WHERE id = $1 AND consumed_at IS NULL",
 		id,
 	)
 	if err != nil {
@@ -158,41 +133,31 @@ func (r *UserRepository) ConsumeOTPChallenge(ctx context.Context, id string) err
 	return nil
 }
 
-func (r *UserRepository) GetOrCreateUserByEmail(ctx context.Context, EmailHash string) (*User, error) {
-	u, err := r.GetUserByEmail(ctx, EmailHash)
-	if err == nil {
-		return u, nil
-	}
-	if !errors.Is(err, ErrUserNotFound) {
-		return nil, err
-	}
-
+func (r *UserRepository) GetOrCreateUserByEmail(ctx context.Context, emailHash string) (*User, error) {
 	const q = `
-		INSERT INTO users (EmailHash, Alias, verified)
-		VALUES ($1, '', TRUE)
-		RETURNING id, EmailHash, Alias, verified, created_at
-	`
-	var nu User
-	err = r.pool.QueryRow(ctx, q, EmailHash).Scan(
-		&nu.ID, &nu.EmailHash, &nu.Alias, &nu.Verified, &nu.CreatedAt,
+INSERT INTO users (email_hash, alias, verified)
+VALUES ($1, $2, TRUE)
+ON CONFLICT (email_hash) DO UPDATE SET email_hash = EXCLUDED.email_hash
+RETURNING id, email_hash, alias, verified, created_at
+`
+	var u User
+	alias := "player_" + uuid.NewString()[:8]
+
+	err := r.pool.QueryRow(ctx, q, emailHash, alias).Scan(
+		&u.ID, &u.EmailHash, &u.Alias, &u.Verified, &u.CreatedAt,
 	)
 	if err != nil {
 		return nil, err
 	}
-	return &nu, nil
+	return &u, nil
 }
 
 func (r *UserRepository) UpsertOAuthIdentity(
 	ctx context.Context,
-	userID, provider, providerUserID, providerEmail string,
+	userID, provider, providerUserID, providerEmailHash string,
 ) error {
-	const q = `
-        INSERT INTO oauth_identities (user_id, provider, provider_user_id, provider_email)
-        VALUES ($1, $2, $3, $4)
-        ON CONFLICT (provider, provider_user_id)
-        DO UPDATE SET provider_email = EXCLUDED.provider_email
-    `
-	_, err := r.pool.Exec(ctx, q, userID, provider, providerUserID, providerEmail)
+	const q = "INSERT INTO oauth_identities (user_id, provider, provider_user_id, provider_email_hash) VALUES ($1, $2, $3, $4) ON CONFLICT (provider, provider_user_id) DO UPDATE SET provider_email_hash = EXCLUDED.provider_email_hash"
+	_, err := r.pool.Exec(ctx, q, userID, provider, providerUserID, providerEmailHash)
 	return err
 }
 
@@ -200,12 +165,8 @@ func (r *UserRepository) GetUserByOAuthIdentity(
 	ctx context.Context,
 	provider, providerUserID string,
 ) (*User, error) {
-	const q = `
-		SELECT u.id, u.EmailHash, u.Alias, u.verified, u.created_at
-		FROM oauth_identities oi
-		JOIN users u ON u.id = oi.user_id
-		WHERE oi.provider = $1 AND oi.provider_user_id = $2
-	`
+	const q = "SELECT u.id, u.email_hash, u.alias, u.verified, u.created_at FROM oauth_identities oi JOIN users u ON u.id = oi.user_id WHERE oi.provider = $1 AND oi.provider_user_id = $2"
+
 	var u User
 	err := r.pool.QueryRow(ctx, q, provider, providerUserID).Scan(
 		&u.ID, &u.EmailHash, &u.Alias, &u.Verified, &u.CreatedAt,
@@ -225,34 +186,20 @@ func hashToken(raw string) string {
 }
 
 func (r *UserRepository) CreateSession(ctx context.Context, userID, refreshTokenRaw, userAgent, ip string, expiresAt time.Time) error {
-	const q = `
-        INSERT INTO auth_sessions (user_id, refresh_token_hash, expires_at, user_agent, ip)
-        VALUES ($1, $2, $3, $4, $5)
-    `
+	const q = "INSERT INTO auth_sessions (user_id, refresh_token_hash, expires_at, user_agent, ip) VALUES ($1, $2, $3, $4, $5)"
 	_, err := r.pool.Exec(ctx, q, userID, hashToken(refreshTokenRaw), expiresAt, userAgent, ip)
 	return err
 }
 
 func (r *UserRepository) RevokeSessionByRefreshToken(ctx context.Context, refreshTokenRaw string) error {
-	const q = `
-        UPDATE auth_sessions
-        SET revoked_at = NOW()
-        WHERE refresh_token_hash = $1 AND revoked_at IS NULL
-    `
+	const q = "UPDATE auth_sessions SET revoked_at = NOW() WHERE refresh_token_hash = $1 AND revoked_at IS NULL"
 	_, err := r.pool.Exec(ctx, q, hashToken(refreshTokenRaw))
 	return err
 }
 
 func (r *UserRepository) GetSessionUserID(ctx context.Context, refreshTokenRaw string) (string, error) {
-	const q = `
-        SELECT user_id
-        FROM auth_sessions
-        WHERE refresh_token_hash = $1
-          AND revoked_at IS NULL
-          AND expires_at > NOW()
-        ORDER BY created_at DESC
-        LIMIT 1
-    `
+	const q = "SELECT user_id FROM auth_sessions WHERE refresh_token_hash = $1 AND revoked_at IS NULL AND expires_at > NOW() ORDER BY created_at DESC LIMIT 1"
+
 	var userID string
 	err := r.pool.QueryRow(ctx, q, hashToken(refreshTokenRaw)).Scan(&userID)
 	if err != nil {
@@ -269,20 +216,7 @@ func (r *UserRepository) RotateSession(
 	oldRefreshTokenRaw, newRefreshTokenRaw, userAgent, ip string,
 	expiresAt time.Time,
 ) (string, error) {
-	const q = `
-        WITH revoked AS (
-            UPDATE auth_sessions
-            SET revoked_at = NOW()
-            WHERE refresh_token_hash = $1
-              AND revoked_at IS NULL
-              AND expires_at > NOW()
-            RETURNING user_id
-        )
-        INSERT INTO auth_sessions (user_id, refresh_token_hash, expires_at, user_agent, ip)
-        SELECT user_id, $2, $3, $4, $5
-        FROM revoked
-        RETURNING user_id
-    `
+	const q = "WITH revoked AS (UPDATE auth_sessions SET revoked_at = NOW() WHERE refresh_token_hash = $1 AND revoked_at IS NULL AND expires_at > NOW() RETURNING user_id) INSERT INTO auth_sessions (user_id, refresh_token_hash, expires_at, user_agent, ip) SELECT user_id, $2, $3, $4, $5 FROM revoked RETURNING user_id"
 
 	var userID string
 	err := r.pool.QueryRow(

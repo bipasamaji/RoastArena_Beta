@@ -3,11 +3,11 @@ package auth
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/url"
 
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
@@ -70,16 +70,23 @@ func NewState() (string, error) {
 }
 
 func SafeStateEqual(a, b string) bool {
-	return a != "" && b != "" && a == b
+	if a == "" || b == "" {
+		return false
+	}
+	if len(a) != len(b) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
 
 func BuildCookie(v string) *http.Cookie {
 	return &http.Cookie{
 		Name:     "oauth_state",
-		Value:    url.QueryEscape(v),
-		Path:     "/",
+		Value:    v,
+		Path:     "/auth/oauth/google",
 		HttpOnly: true,
 		Secure:   true,
 		SameSite: http.SameSiteLaxMode,
+		MaxAge:   600,
 	}
 }

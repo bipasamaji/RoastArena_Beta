@@ -18,7 +18,7 @@ CREATE INDEX IF NOT EXISTS idx_email_otp_email_created_at
 
 -- OAuth provider linkage
 CREATE TABLE IF NOT EXISTS oauth_identities (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     provider TEXT NOT NULL CHECK (provider IN ('google')),
     provider_user_id TEXT NOT NULL,
@@ -32,7 +32,7 @@ CREATE INDEX IF NOT EXISTS idx_oauth_identities_user_id
 
 -- Auth sessions / refresh tokens
 CREATE TABLE IF NOT EXISTS auth_sessions (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     refresh_token_hash TEXT NOT NULL,
     expires_at TIMESTAMPTZ NOT NULL,
