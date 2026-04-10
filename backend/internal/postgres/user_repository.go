@@ -13,6 +13,7 @@ import (
 )
 
 var ErrUserNotFound = errors.New("user not found")
+var ErrOTPAlreadyConsumed = errors.New("otp already consumed")
 
 type UserRepository struct {
 	pool *pgxpool.Pool
@@ -141,8 +142,21 @@ func (r *UserRepository) IncrementOTPAttempts(ctx context.Context, id string) er
 }
 
 func (r *UserRepository) ConsumeOTPChallenge(ctx context.Context, id string) error {
-	_, err := r.pool.Exec(ctx, `UPDATE email_otp_challenges SET consumed_at = NOW() WHERE id = $1`, id)
-	return err
+	tag, err := r.pool.Exec(
+		ctx,
+		`UPDATE email_otp_challenges
+		 SET consumed_at = NOW()
+		 WHERE id = $1
+		   AND consumed_at IS NULL`,
+		id,
+	)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrOTPAlreadyConsumed
+	}
+	return nil
 }
 
 func (r *UserRepository) GetOrCreateUserByEmail(ctx context.Context, email string) (*user.User, error) {
@@ -248,5 +262,45 @@ func (r *UserRepository) GetSessionUserID(ctx context.Context, refreshTokenRaw s
 		}
 		return "", err
 	}
+	return userID, nil
+}
+
+func (r *UserRepository) RotateSession(
+	ctx context.Context,
+	oldRefreshTokenRaw, newRefreshTokenRaw, userAgent, ip string,
+	expiresAt time.Time,
+) (string, error) {
+	const q = `
+        WITH revoked AS (
+            UPDATE auth_sessions
+            SET revoked_at = NOW()
+            WHERE refresh_token_hash = $1
+              AND revoked_at IS NULL
+              AND expires_at > NOW()
+            RETURNING user_id
+        )
+        INSERT INTO auth_sessions (user_id, refresh_token_hash, expires_at, user_agent, ip)
+        SELECT user_id, $2, $3, $4, $5
+        FROM revoked
+        RETURNING user_id
+    `
+
+	var userID string
+	err := r.pool.QueryRow(
+		ctx,
+		q,
+		hashToken(oldRefreshTokenRaw),
+		hashToken(newRefreshTokenRaw),
+		expiresAt,
+		userAgent,
+		ip,
+	).Scan(&userID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", ErrUserNotFound
+		}
+		return "", err
+	}
+
 	return userID, nil
 }

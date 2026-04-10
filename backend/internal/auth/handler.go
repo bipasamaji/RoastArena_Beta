@@ -2,7 +2,10 @@ package auth
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
+	"net/mail"
+	"strings"
 	"time"
 )
 
@@ -35,12 +38,39 @@ func (h *Handler) requestOTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+
+	// Limit body size to reduce abuse/noisy payloads.
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1 MB
+	defer r.Body.Close()
+
 	var in requestOTPInput
-	_ = json.NewDecoder(r.Body).Decode(&in)
-	// Return generic response to prevent user enumeration
-	_ = h.svc.RequestEmailOTP(r.Context(), in.Email)
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+
+	if err := dec.Decode(&in); err != nil {
+		http.Error(w, "bad payload", http.StatusBadRequest)
+		return
+	}
+	// Reject trailing garbage after valid JSON object.
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		http.Error(w, "bad payload", http.StatusBadRequest)
+		return
+	}
+
+	email := strings.ToLower(strings.TrimSpace(in.Email))
+	if email == "" {
+		http.Error(w, "email is required", http.StatusBadRequest)
+		return
+	}
+	if _, err := mail.ParseAddress(email); err != nil {
+		http.Error(w, "invalid email", http.StatusBadRequest)
+		return
+	}
+
+	// Keep generic success response to avoid account enumeration.
+	_ = h.svc.RequestEmailOTP(r.Context(), email)
 	w.WriteHeader(http.StatusAccepted)
-	_, _ = w.Write([]byte(`{"status":"ok"}`))
+	_, _ = w.Write([]byte("{\"status\":\"ok\"}"))
 }
 
 type verifyOTPInput struct {
@@ -75,6 +105,11 @@ func (h *Handler) verifyOTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) refresh(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
 	c, err := r.Cookie("refresh_token")
 	if err != nil {
 		http.Error(w, "missing refresh token", http.StatusUnauthorized)
@@ -97,6 +132,11 @@ func (h *Handler) refresh(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
 	c, err := r.Cookie("refresh_token")
 	if err == nil {
 		_ = h.svc.Logout(r.Context(), c.Value)
@@ -114,6 +154,11 @@ func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) googleStart(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
 	state, err := NewState()
 	if err != nil {
 		http.Error(w, "state error", http.StatusInternalServerError)
@@ -124,6 +169,11 @@ func (h *Handler) googleStart(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) googleCallback(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
 	state := r.URL.Query().Get("state")
 	code := r.URL.Query().Get("code")
 
@@ -134,7 +184,7 @@ func (h *Handler) googleCallback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	info, err := h.google.ExchangeAndFetch(r.Context(), code)
-	if err != nil || info.Email == "" {
+	if err != nil || info.Email == "" || !info.EmailVerified {
 		http.Error(w, "oauth failed", http.StatusUnauthorized)
 		return
 	}

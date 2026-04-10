@@ -121,6 +121,10 @@ func (s *Service) VerifyEmailOTP(
 	}
 
 	if err := s.repo.ConsumeOTPChallenge(ctx, ch.ID); err != nil {
+		if errors.Is(err, postgres.ErrOTPAlreadyConsumed) {
+			log.Printf("auth otp verify failed email=%s reason=already_consumed challenge_id=%s", maskedEmail, ch.ID)
+			return "", "", errors.New("invalid otp")
+		}
 		log.Printf("auth otp consume failed email=%s challenge_id=%s err=%v", maskedEmail, ch.ID, err)
 		return "", "", err
 	}
@@ -156,21 +160,23 @@ func (s *Service) Refresh(
 	ctx context.Context,
 	oldRefreshToken, userAgent, ip string,
 ) (newAccess, newRefresh string, err error) {
-	userID, err := s.repo.GetSessionUserID(ctx, oldRefreshToken)
-	if err != nil {
-		return "", "", errors.New("invalid refresh token")
-	}
-
-	if err := s.repo.RevokeSessionByRefreshToken(ctx, oldRefreshToken); err != nil {
-		return "", "", err
-	}
-
 	newRefresh, err = genRefreshToken()
 	if err != nil {
 		return "", "", err
 	}
 
-	if err := s.repo.CreateSession(ctx, userID, newRefresh, userAgent, ip, time.Now().Add(s.refreshTTL)); err != nil {
+	userID, err := s.repo.RotateSession(
+		ctx,
+		oldRefreshToken,
+		newRefresh,
+		userAgent,
+		ip,
+		time.Now().Add(s.refreshTTL),
+	)
+	if err != nil {
+		if errors.Is(err, postgres.ErrUserNotFound) {
+			return "", "", errors.New("invalid refresh token")
+		}
 		return "", "", err
 	}
 
