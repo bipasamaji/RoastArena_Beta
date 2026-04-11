@@ -10,9 +10,10 @@ import (
 
 
 type Client struct {
-	ID	string	
-	Conn	*websocket.Conn	
-	Send	chan []byte	
+	id	string	
+	conn	*websocket.Conn	
+	send	chan []byte	
+	hub	*Hub
 }
 
 type WSMessage struct {
@@ -29,37 +30,66 @@ var upgrader = websocket.Upgrader{
 	CheckOrigin:     func(r *http.Request) bool { return true },
 }
 
-func ServeWS(w http.ResponseWriter, r *http.Request) {
+
+func (c *Client) writePump() {
+	defer c.conn.Close()
+
+	for message := range c.send {
+		if err:=c.conn.WriteMessage(websocket.TextMessage, message); err !=nil{
+			break;
+		}
+
+	}
+}
+
+
+func (c *Client) readPump() {
+	defer func() {
+		c.hub.unregister<-c
+		c.conn.Close()
+	}()
+
+	for {
+		var env WSMessage
+		if err := c.conn.ReadJSON(&env); err != nil {
+			break
+		}
+	}
+
+}
+
+func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 
 	tokenString := r.URL.Query().Get("token")
-	if tokenString == "" {
-		http.Error(w, "not good", 401)
+	userID, err := h.validator(tokenString)
+
+	if err!=nil{
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
 
-	conn, err := upgrader.Upgrade(w, r, nil)
+	c, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		fmt.Printf("there is some error")
 		return
 	}
 
-	client := Client{
-		ID: "temp-fighter-id",
-		Conn: conn,
-		Send: make(chan []byte, 256),
+
+
+	client := &Client{
+		id: userID,
+		conn: c,
+		send: make(chan []byte, 256),
+		hub: h,
 	}
 
-	defer client.Conn.Close()
 
-	for {
-		var env WSMessage
-		if err := client.Conn.ReadJSON(&env); err != nil {
-			break
-		}
+	h.register<-client
+	go client.writePump();
 
-	fmt.Printf("The type of the message is %s \n", env.Type)
+	client.readPump();
 
-	}
+	
 
 
 }

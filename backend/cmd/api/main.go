@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"net/http"
 	"os/signal"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/RajThak-998/rhy/backend/internal/auth"
 	"github.com/RajThak-998/rhy/backend/internal/config"
+	"github.com/RajThak-998/rhy/backend/internal/realtime"
 	"github.com/RajThak-998/rhy/backend/internal/user"
 	"github.com/RajThak-998/rhy/backend/pkg/postgres"
 	"github.com/joho/godotenv"
@@ -67,6 +69,20 @@ func main() {
 	mux := http.NewServeMux()
 	h.Register(mux)
 
+	arena := realtime.NewHub(func(token string) (string, error){
+		// harshit yha apna jwt validate krne vala func pass krdo
+
+		// dummy
+		if token == "secret-admin-token"{
+			return "admin-uuid-1234", nil
+		}
+		return "", fmt.Errorf("invalid token")
+	})
+	go arena.Run()
+
+	mux.HandleFunc("/ws", arena.ServeWS)
+
+
 	srv := &http.Server{
 		Addr:              ":" + cfg.HTTPPort,
 		Handler:           mux,
@@ -87,4 +103,10 @@ func main() {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		log.Printf("graceful shutdown failed: %v", err)
 	}
+
+
+
+	
+
+	
 }
