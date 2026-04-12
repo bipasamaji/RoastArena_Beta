@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"log"
 	"net/http"
 	"os/signal"
@@ -71,12 +70,13 @@ func main() {
 
 	arena := realtime.NewHub(func(token string) (string, error){
 		// harshit yha apna jwt validate krne vala func pass krdo
+		return jwtIssuer.ValidateAccessToken(token);
 
 		// dummy
-		if token == "secret-admin-token"{
-			return "admin-uuid-1234", nil
-		}
-		return "", fmt.Errorf("invalid token")
+		// if token == "secret-admin-token"{
+		// 	return "admin-uuid-1234", nil
+		// }
+		// return "", fmt.Errorf("invalid token")
 	})
 	go arena.Run()
 

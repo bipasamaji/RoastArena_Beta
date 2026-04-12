@@ -1,6 +1,8 @@
 package auth
 
 import (
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -44,4 +46,34 @@ func (j *JWTIssuer) NewAccessToken(userID, email string, ttl time.Duration) (str
 		t.Header["kid"] = j.keyID
 	}
 	return t.SignedString(j.secret)
+}
+
+func (j *JWTIssuer) ValidateAccessToken(tokenString string) (string, error) {
+	if tokenString == "" {
+		return "", errors.New("missing token")
+	}
+
+	claims := jwt.MapClaims{}
+	token, err := jwt.ParseWithClaims(
+		tokenString,
+		claims,
+		func(t *jwt.Token) (any, error) {
+			if t.Method == nil || t.Method.Alg() != jwt.SigningMethodHS256.Alg() {
+				return nil, fmt.Errorf("unexpected signing method: %v", t.Header["alg"])
+			}
+			return j.secret, nil
+		},
+		jwt.WithIssuer(j.issuer),
+		jwt.WithAudience(j.audience),
+	)
+	if err != nil || !token.Valid {
+		return "", errors.New("invalid token")
+	}
+
+	sub, ok := claims["sub"].(string)
+	if !ok || sub == "" {
+		return "", errors.New("invalid subject")
+	}
+
+	return sub, nil
 }

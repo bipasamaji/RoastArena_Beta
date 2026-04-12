@@ -1,9 +1,3 @@
-// =========================
-// COMPLETE AUTH SERVICE (FINAL VERSION)
-// =========================
-
-// Source reference: fileciteturn3file0
-
 package auth
 
 import (
@@ -17,10 +11,6 @@ import (
 	"github.com/RajThak-998/rhy/backend/internal/user"
 )
 
-// =========================
-// SERVICE STRUCT
-// =========================
-
 type Service struct {
 	repo       *user.UserRepository
 	mailer     Mailer
@@ -33,10 +23,6 @@ type Service struct {
 	refreshTTL     time.Duration
 	maxOTPAttempts int
 }
-
-// =========================
-// CONSTRUCTOR
-// =========================
 
 func NewService(
 	repo *user.UserRepository,
@@ -58,9 +44,6 @@ func NewService(
 	}
 }
 
-// =========================
-// REQUEST OTP
-// =========================
 
 func (s *Service) RequestEmailOTP(ctx context.Context, email, ip string) error {
 	email = normalizeEmail(email)
@@ -93,9 +76,7 @@ func (s *Service) RequestEmailOTP(ctx context.Context, email, ip string) error {
 	return nil
 }
 
-// =========================
-// HELPERS
-// =========================
+
 
 func maskEmail(email string) string {
 	at := strings.Index(email, "@")
@@ -121,9 +102,6 @@ func normalizeOTP(otp string) string {
 	return strings.TrimSpace(otp)
 }
 
-// =========================
-// VERIFY OTP
-// =========================
 
 func (s *Service) VerifyEmailOTP(
 	ctx context.Context,
@@ -191,10 +169,6 @@ func (s *Service) VerifyEmailOTP(
 	return accessToken, refreshToken, nil
 }
 
-// =========================
-// REFRESH TOKEN
-// =========================
-
 func (s *Service) Refresh(
 	ctx context.Context,
 	oldRefreshToken, userAgent, ip string,
@@ -226,10 +200,6 @@ func (s *Service) Refresh(
 
 	return newAccess, newRefresh, nil
 }
-
-// =========================
-// LOGOUT
-// =========================
 
 func (s *Service) Logout(ctx context.Context, refreshToken string) error {
 	return s.repo.RevokeSessionByRefreshToken(ctx, refreshToken)
