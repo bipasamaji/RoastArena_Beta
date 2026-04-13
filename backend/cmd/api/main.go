@@ -13,7 +13,9 @@ import (
 	"github.com/RajThak-998/rhy/backend/internal/realtime"
 	"github.com/RajThak-998/rhy/backend/internal/user"
 	"github.com/RajThak-998/rhy/backend/pkg/postgres"
+	"github.com/RajThak-998/rhy/backend/pkg/redis"
 	"github.com/joho/godotenv"
+
 )
 
 func main() {
@@ -68,18 +70,15 @@ func main() {
 	mux := http.NewServeMux()
 	h.Register(mux)
 
+	rdb, _ := redis.NewRedisClient(ctx, "addr", "password", 0)
+
 	arena := realtime.NewHub(func(token string) (string, error){
-		// harshit yha apna jwt validate krne vala func pass krdo
 		return jwtIssuer.ValidateAccessToken(token);
-
-		// dummy
-		// if token == "secret-admin-token"{
-		// 	return "admin-uuid-1234", nil
-		// }
-		// return "", fmt.Errorf("invalid token")
-	})
+	}, rdb		)
 	go arena.Run()
-
+	go arena.ListenToRedisPubSub()
+	mm := realtime.NewMatchmaker(rdb)
+	go mm.Run()
 	mux.HandleFunc("/ws", arena.ServeWS)
 
 

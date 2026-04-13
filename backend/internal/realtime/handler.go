@@ -38,7 +38,7 @@ func (c *Client) writePump() {
 		if err:=c.conn.WriteMessage(websocket.TextMessage, message); err !=nil{
 			break;
 		}
-
+				
 	}
 }
 
@@ -54,6 +54,8 @@ func (c *Client) readPump() {
 		if err := c.conn.ReadJSON(&env); err != nil {
 			break
 		}
+
+		c.hub.incoming <- ClientMessage{client: c, message: env}
 	}
 
 }
@@ -84,7 +86,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 
-	h.register<-client
+	h.register<-client																																																																						
 	go client.writePump();
 
 	client.readPump();
