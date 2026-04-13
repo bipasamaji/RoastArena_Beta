@@ -1,9 +1,11 @@
-import React from "react";
+import "./App.css";
+import { Providers } from "./providers";
 import { AppRoutes } from "./routes";
-import "../styles/global.css";
 
-const App: React.FC = () => {
-  return <AppRoutes />;
-};
-
-export default App;
+export default function App() {
+  return (
+    <Providers>
+      <AppRoutes />
+    </Providers>
+  );
+}

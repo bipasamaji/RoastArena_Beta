@@ -1,0 +1,39 @@
+# Environment
+.env
+.env.*
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# Build outputs
+bin/
+dist/
+build/
+
+# Go binaries
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+
+# Coverage
+coverage.out
+*.coverprofile
+
+# Temp
+tmp/
+temp/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+
+# Vendor (optional)
+vendor/

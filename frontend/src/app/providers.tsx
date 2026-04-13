@@ -1,12 +1,9 @@
-// src/app/providers.tsx
-// import React, { ReactNode } from 'react';
+import React from "react";
 
-// interface ProvidersProps {
-//   children: ReactNode;
-// }
+interface ProvidersProps {
+  children: React.ReactNode;
+}
 
-// const Providers: React.FC<ProvidersProps> = ({ children }) => {
-//   return <>{children}</>;
-// };
-
-// export default Providers;
+export function Providers({ children }: ProvidersProps) {
+  return <>{children}</>;
+}

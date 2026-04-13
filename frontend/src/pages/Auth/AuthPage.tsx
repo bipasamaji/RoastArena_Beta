@@ -1,140 +1,345 @@
-import React, { useState, useEffect } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
-import './AuthPage.css';
+import { useEffect, useState } from "react";
+import { motion, AnimatePresence } from "motion/react";
+import { Mail, ArrowRight, X } from "lucide-react";
+import { apiFetch, getGoogleOAuthUrl } from "../../services/api";
+import { persistAccessToken } from "../../store";
 
-const AuthPage: React.FC = () => {
-    const location = useLocation();
-    const navigate = useNavigate();
+interface AuthPageProps {
+  isOpen: boolean;
+  onClose: () => void;
+}
 
-    // check if user opened /signup
-    const isSignupRoute = location.pathname === "/signup";
+type AuthMode = "login" | "signup";
+type AuthStep = "options" | "email" | "otp";
 
-    const [isLogin, setIsLogin] = useState(!isSignupRoute);
-    const [mounted, setMounted] = useState(false);
+interface RequestOtpResponse {
+  challengeId: string;
+  resendAfterSec?: number;
+}
 
-    useEffect(() => {
-        setMounted(true);
-    }, []);
+interface VerifyOtpResponse {
+  accessToken?: string;
+  token?: string;
+  user?: unknown;
+}
 
-    useEffect(() => {
-        setIsLogin(!isSignupRoute);
-    }, [isSignupRoute]);
+function GoogleIcon() {
+  return (
+    <svg width="22" height="22" viewBox="0 0 48 48" xmlns="http://www.w3.org/2000/svg">
+      <path fill="#EA4335" d="M24 9.5c3.14 0 5.95 1.08 8.17 2.85l6.1-6.1C34.46 3.09 29.5 1 24 1 14.82 1 7.07 6.48 3.72 14.22l7.13 5.54C12.6 13.39 17.84 9.5 24 9.5z" />
+      <path fill="#4285F4" d="M46.52 24.5c0-1.64-.15-3.22-.42-4.74H24v8.98h12.67c-.55 2.94-2.2 5.43-4.68 7.1l7.18 5.58C43.37 37.07 46.52 31.27 46.52 24.5z" />
+      <path fill="#FBBC05" d="M10.85 28.24A14.6 14.6 0 0 1 9.5 24c0-1.48.25-2.91.67-4.24l-7.13-5.54A23.93 23.93 0 0 0 0 24c0 3.87.92 7.53 2.56 10.77l7.18-5.58c-.48-1.38-.89-2.69-.89-4.95z" transform="translate(.35 -.24)" />
+      <path fill="#34A853" d="M24 47c5.5 0 10.12-1.82 13.49-4.94l-7.18-5.58C28.54 37.92 26.38 38.5 24 38.5c-6.16 0-11.4-3.89-13.15-9.26l-7.18 5.58C7.07 42.52 14.82 47 24 47z" />
+    </svg>
+  );
+}
 
-    useEffect(() => {
-        document.body.style.overflow = "hidden";
-        return () => {
-            document.body.style.overflow = "auto";
-        };
-    }, []);
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-    const handlePhoneAuth = () => {
-        console.log('Phone auth initiated');
-        // Add your phone authentication logic here
-    };
+export default function AuthPage({ isOpen, onClose }: AuthPageProps) {
+  const [mode, setMode] = useState<AuthMode>("login");
+  const [step, setStep] = useState<AuthStep>("options");
 
-    const handleGoogleAuth = () => {
-        console.log('Google auth initiated');
-        // Add your Google authentication logic here
-    };
+  const [email, setEmail] = useState("");
+  const [otp, setOtp] = useState("");
+  const [challengeId, setChallengeId] = useState("");
 
-    const toggleMode = () => {
-        if (isLogin) {
-            navigate("/signup");
-        } else {
-            navigate("/login");
-        }
-    };
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [resendIn, setResendIn] = useState(0);
 
-    return (
-        <div className="auth-overlay">
-            {/* Blurred Background */}
-            <div className="auth-blur-layer" />
+  const isLogin = mode === "login";
 
-            <div className="auth-container">
-                <div className={`auth-wrapper ${mounted ? 'mounted' : ''}`}>
-                    {/* Logo/Brand */}
-                    <div className="brand-section">
-                        <h1 className="brand-title">
-                            <span className="brand-text-white">ROAST </span>
-                            <span className="brand-text-coral">ARENA</span>
-                        </h1>
-                        <p className="brand-subtitle">
-                            Words only. No consequences.
-                        </p>
-                    </div>
+  useEffect(() => {
+    if (!isOpen) {
+      setStep("options");
+      setEmail("");
+      setOtp("");
+      setChallengeId("");
+      setError("");
+      setLoading(false);
+      setResendIn(0);
+    }
+  }, [isOpen]);
 
-                    {/* Auth Card */}
-                    <div className="auth-card">
-                        {/* <div className="auth-header">
-                            <h2 className="auth-title">
-                                {isLogin ? 'ROAST ARENA ON BROWSER' : 'SIGN UP TO ROAST ARENA'}
-                            </h2>
-                            {isLogin && (
-                                <p className="auth-subtitle">
-                                    OUR BEST EXPERIENCE IS ON MOBILE
-                                </p>
-                            )}
-                        </div> */}
+  useEffect(() => {
+    if (resendIn <= 0) return;
+    const timer = window.setTimeout(() => setResendIn((v) => v - 1), 1000);
+    return () => window.clearTimeout(timer);
+  }, [resendIn]);
 
-                        <div className="auth-buttons">
-                            {/* Phone Number Button */}
-                            <button type="button" className="phone-btn" onClick={handlePhoneAuth}>
-                                <svg className="phone-icon" width="24" height="24" viewBox="0 0 24 24" fill="none">
-                                    <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" fill="none"/>
-                                </svg>
-                                <span className="phone-text">CONTINUE WITH <span className="phone-highlight">PHONE NUMBER</span></span>
-                                <svg className="btn-arrow" width="20" height="20" viewBox="0 0 20 20" fill="none">
-                                    <path d="M4 10H16M16 10L11 5M16 10L11 15" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-                                </svg>
-                            </button>
+  function closeAndReset() {
+    setStep("options");
+    setEmail("");
+    setOtp("");
+    setChallengeId("");
+    setError("");
+    setLoading(false);
+    setResendIn(0);
+    onClose();
+  }
 
-                            {/* Google Button */}
-                            <button type="button" className="google-btn" onClick={handleGoogleAuth}>
-                                <svg className="google-icon" viewBox="0 0 24 24" width="24" height="24">
-                                    <path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" fill="#4285F4" />
-                                    <path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill="#34A853" />
-                                    <path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" fill="#FBBC05" />
-                                    <path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" fill="#EA4335" />
-                                </svg>
-                                <span className="google-text">CONTINUE WITH GOOGLE</span>
-                                <svg className="btn-arrow" width="20" height="20" viewBox="0 0 20 20" fill="none">
-                                    <path d="M4 10H16M16 10L11 5M16 10L11 15" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-                                </svg>
-                            </button>
-                        </div>
+  async function sendOtp() {
+    const normalizedEmail = email.trim().toLowerCase();
 
-                        {/* Toggle between login and signup */}
-                        {!isLogin && (
-                            <div className="toggle-section">
-                                <p className="toggle-text">
-                                    Already have an account?{' '}
-                                    <button
-                                        type="button"
-                                        onClick={toggleMode}
-                                        className="toggle-btn"
-                                    >
-                                        Sign In
-                                    </button>
-                                </p>
-                            </div>
-                        )}
+    if (!EMAIL_REGEX.test(normalizedEmail)) {
+      setError("Enter a valid email address.");
+      return;
+    }
 
-                        {isLogin && (
-                            <div className="toggle-section">
-                                <button
-                                    type="button"
-                                    onClick={toggleMode}
-                                    className="secondary-btn"
-                                >
-                                    I ALREADY HAVE AN ACCOUNT
-                                </button>
-                            </div>
-                        )}
-                    </div>
+    try {
+      setLoading(true);
+      setError("");
+
+      const data = await apiFetch<RequestOtpResponse>("/auth/email/request-otp", {
+        method: "POST",
+        body: JSON.stringify({
+          email: normalizedEmail,
+          mode,
+        }),
+      });
+
+      setEmail(normalizedEmail);
+      setChallengeId(data.challengeId);
+      setStep("otp");
+      setOtp("");
+      setResendIn(data.resendAfterSec ?? 30);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : "Could not send OTP. Please try again.";
+      setError(message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function verifyOtp() {
+    if (!otp.trim() || otp.trim().length < 4) {
+      setError("Enter the OTP sent to your email.");
+      return;
+    }
+
+    try {
+      setLoading(true);
+      setError("");
+
+      const data = await apiFetch<VerifyOtpResponse>("/auth/email/verify-otp", {
+        method: "POST",
+        body: JSON.stringify({
+          email,
+          otp: otp.trim(),
+          challengeId,
+          mode,
+        }),
+      });
+
+      const token = data.accessToken ?? data.token;
+      if (token) persistAccessToken(token);
+
+      closeAndReset();
+    } catch (e) {
+      const message = e instanceof Error ? e.message : "OTP verification failed.";
+      setError(message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function resendOtp() {
+    if (resendIn > 0 || loading) return;
+    await sendOtp();
+  }
+
+  function openOAuthGoogle() {
+    window.location.href = getGoogleOAuthUrl(mode);
+  }
+
+  return (
+    <AnimatePresence>
+      {isOpen && (
+        <>
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={closeAndReset}
+            className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm"
+          />
+
+          <motion.div
+            initial={{ opacity: 0, scale: 0.92, y: 24 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.92, y: 24 }}
+            transition={{ duration: 0.25, ease: "easeOut" }}
+            className="fixed z-50 top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-full max-w-sm px-4"
+          >
+            <div className="relative bg-[#111] border border-white/10 rounded-2xl p-7 shadow-2xl">
+              <button
+                onClick={closeAndReset}
+                className="absolute top-4 right-4 text-white/30 hover:text-white/70 transition-colors"
+                aria-label="Close auth modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+
+              <div className="text-center mb-6">
+                <div className="text-2xl font-black tracking-widest mb-1">
+                  <span className="text-white">ROAST </span>
+                  <span className="text-[#e05a3a]">ARENA</span>
                 </div>
-            </div>
-        </div>
-    );
-};
+                <p className="text-white/40 text-xs tracking-[0.2em] uppercase">
+                  {isLogin ? "Welcome back." : "Create your account."}
+                </p>
+              </div>
 
-export default AuthPage;
+              <div className="mb-5 grid grid-cols-2 rounded-full border border-white/15 p-1">
+                <button
+                  onClick={() => {
+                    setMode("login");
+                    setStep("options");
+                    setError("");
+                  }}
+                  className={`rounded-full py-2 text-xs font-bold tracking-[0.18em] uppercase transition ${
+                    isLogin ? "bg-[#a8ff00] text-black" : "text-white/70 hover:text-white"
+                  }`}
+                >
+                  Log In
+                </button>
+                <button
+                  onClick={() => {
+                    setMode("signup");
+                    setStep("options");
+                    setError("");
+                  }}
+                  className={`rounded-full py-2 text-xs font-bold tracking-[0.18em] uppercase transition ${
+                    !isLogin ? "bg-[#a8ff00] text-black" : "text-white/70 hover:text-white"
+                  }`}
+                >
+                  Sign Up
+                </button>
+              </div>
+
+              {step === "options" && (
+                <div className="space-y-3">
+                  <motion.button
+                    whileHover={{ scale: 1.02 }}
+                    whileTap={{ scale: 0.98 }}
+                    onClick={() => {
+                      setStep("email");
+                      setError("");
+                    }}
+                    className="w-full flex items-center justify-between px-5 py-4 bg-black border-2 border-[#a8ff00] rounded-full font-bold text-sm tracking-widest text-white uppercase"
+                  >
+                    <Mail className="w-5 h-5 text-[#a8ff00]" strokeWidth={2.5} />
+                    <span>
+                      {isLogin ? "Continue with " : "Sign up with "}
+                      <span className="text-[#a8ff00]">Email</span>
+                    </span>
+                    <ArrowRight className="w-4 h-4 text-white/60" />
+                  </motion.button>
+
+                  <motion.button
+                    whileHover={{ scale: 1.02 }}
+                    whileTap={{ scale: 0.98 }}
+                    onClick={openOAuthGoogle}
+                    className="w-full flex items-center justify-between px-5 py-4 bg-black border border-white/20 rounded-full font-bold text-sm tracking-widest text-white uppercase"
+                  >
+                    <GoogleIcon />
+                    <span>{isLogin ? "Continue with Google" : "Sign up with Google"}</span>
+                    <ArrowRight className="w-4 h-4 text-white/60" />
+                  </motion.button>
+                </div>
+              )}
+
+              {step === "email" && (
+                <div className="space-y-4">
+                  <label className="block">
+                    <span className="text-xs text-white/60 tracking-[0.14em] uppercase">Email Address</span>
+                    <input
+                      type="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="you@example.com"
+                      className="mt-2 w-full rounded-xl border border-white/20 bg-black px-4 py-3 text-white placeholder:text-white/35 outline-none focus:border-[#a8ff00]"
+                    />
+                  </label>
+
+                  {error && <p className="text-sm text-red-400">{error}</p>}
+
+                  <div className="flex gap-3">
+                    <button
+                      onClick={() => {
+                        setStep("options");
+                        setError("");
+                      }}
+                      className="flex-1 rounded-xl border border-white/20 py-3 text-sm font-semibold tracking-wide text-white/80 hover:text-white"
+                    >
+                      Back
+                    </button>
+                    <button
+                      onClick={sendOtp}
+                      disabled={loading}
+                      className="flex-1 rounded-xl border border-[#a8ff00] bg-[#a8ff00] py-3 text-sm font-bold tracking-wide text-black disabled:opacity-60"
+                    >
+                      {loading ? "Sending..." : "Send OTP"}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {step === "otp" && (
+                <div className="space-y-4">
+                  <p className="text-sm text-white/70">
+                    Enter the OTP sent to <span className="text-white">{email}</span>
+                  </p>
+
+                  <label className="block">
+                    <span className="text-xs text-white/60 tracking-[0.14em] uppercase">OTP Code</span>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      value={otp}
+                      onChange={(e) => setOtp(e.target.value.replace(/\D/g, ""))}
+                      placeholder="Enter 6-digit code"
+                      className="mt-2 w-full rounded-xl border border-white/20 bg-black px-4 py-3 text-white placeholder:text-white/35 outline-none focus:border-[#a8ff00]"
+                    />
+                  </label>
+
+                  {error && <p className="text-sm text-red-400">{error}</p>}
+
+                  <div className="flex gap-3">
+                    <button
+                      onClick={() => {
+                        setStep("email");
+                        setOtp("");
+                        setError("");
+                      }}
+                      className="flex-1 rounded-xl border border-white/20 py-3 text-sm font-semibold tracking-wide text-white/80 hover:text-white"
+                    >
+                      Change Email
+                    </button>
+                    <button
+                      onClick={verifyOtp}
+                      disabled={loading}
+                      className="flex-1 rounded-xl border border-[#a8ff00] bg-[#a8ff00] py-3 text-sm font-bold tracking-wide text-black disabled:opacity-60"
+                    >
+                      {loading ? "Verifying..." : "Verify OTP"}
+                    </button>
+                  </div>
+
+                  <button
+                    onClick={resendOtp}
+                    disabled={loading || resendIn > 0}
+                    className="w-full text-xs tracking-[0.12em] uppercase text-white/60 hover:text-white disabled:opacity-40"
+                  >
+                    {resendIn > 0 ? `Resend OTP in ${resendIn}s` : "Resend OTP"}
+                  </button>
+                </div>
+              )}
+            </div>
+          </motion.div>
+        </>
+      )}
+    </AnimatePresence>
+  );
+}

@@ -1,42 +1,21 @@
-import { BrowserRouter, Routes, Route, useLocation } from "react-router-dom";
-
-import Home from "../pages/Home/Home";
-import AuthPage from "../pages/Auth/AuthPage";
+import { BrowserRouter, Routes, Route } from "react-router";
+import { ROUTES } from "./config";
+import HomePage from "../pages/Home/HomePage";
+import LeaderboardPage from "../pages/Leaderboard/LeaderboardPage";
+import LivePage from "../pages/Live/LivePage";
+import RoastPage from "../pages/Roast/RoastPage";
 import NotFound from "../pages/NotFound";
 
-export const AppRoutes = () => {
+export function AppRoutes() {
   return (
     <BrowserRouter>
-      <LayoutWithHome />
+      <Routes>
+        <Route path={ROUTES.HOME} element={<HomePage />} />
+        <Route path={ROUTES.LEADERBOARD} element={<LeaderboardPage />} />
+        <Route path={ROUTES.LIVE} element={<LivePage />} />
+        <Route path={ROUTES.ROAST} element={<RoastPage />} />
+        <Route path={ROUTES.NOT_FOUND} element={<NotFound />} />
+      </Routes>
     </BrowserRouter>
   );
-};
-
-/* 👇 THIS IS STEP 2
-   SAME FILE: routes.tsx
-*/
-const LayoutWithHome = () => {
-  const location = useLocation();
-
-  const isAuthRoute =
-    location.pathname === "/login" ||
-    location.pathname === "/signup";
-
-  return (
-    <>
-      {/* Home always stays behind */}
-      <Home />
-
-      <Routes>
-        {isAuthRoute && (
-          <>
-            <Route path="/login" element={<AuthPage />} />
-            <Route path="/signup" element={<AuthPage />} />
-          </>
-        )}
-
-        <Route path="*" element={<NotFound />} />
-      </Routes>
-    </>
-  );
-};
+}
