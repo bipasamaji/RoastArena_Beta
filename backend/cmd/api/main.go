@@ -75,8 +75,10 @@ func main() {
 	arena := realtime.NewHub(func(token string) (string, error){
 		return jwtIssuer.ValidateAccessToken(token);
 	}, rdb		)
+
 	go arena.Run()
 	go arena.ListenToRedisPubSub()
+	
 	mm := realtime.NewMatchmaker(rdb)
 	go mm.Run()
 	mux.HandleFunc("/ws", arena.ServeWS)
