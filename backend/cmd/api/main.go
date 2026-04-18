@@ -10,12 +10,9 @@ import (
 
 	"github.com/RajThak-998/rhy/backend/internal/auth"
 	"github.com/RajThak-998/rhy/backend/internal/config"
-	"github.com/RajThak-998/rhy/backend/internal/realtime"
 	"github.com/RajThak-998/rhy/backend/internal/user"
 	"github.com/RajThak-998/rhy/backend/pkg/postgres"
-	"github.com/RajThak-998/rhy/backend/pkg/redis"
 	"github.com/joho/godotenv"
-
 )
 
 func main() {
@@ -37,11 +34,11 @@ func main() {
 
 	repo := user.NewUserRepository(pool)
 	jwtIssuer := auth.NewJWTIssuer(
-				cfg.JWTSecret,
-				cfg.JWTIssuer,
-				cfg.JWTAudience,
-				cfg.JWTKeyID,
-)
+		cfg.JWTSecret,
+		cfg.JWTIssuer,
+		cfg.JWTAudience,
+		cfg.JWTKeyID,
+	)
 	mailer := auth.NewSMTPMailer(
 		cfg.SMTPHost,
 		cfg.SMTPPort,
@@ -70,20 +67,6 @@ func main() {
 	mux := http.NewServeMux()
 	h.Register(mux)
 
-	rdb, _ := redis.NewRedisClient(ctx, "addr", "password", 0)
-
-	arena := realtime.NewHub(func(token string) (string, error){
-		return jwtIssuer.ValidateAccessToken(token);
-	}, rdb		)
-
-	go arena.Run()
-	go arena.ListenToRedisPubSub()
-	
-	mm := realtime.NewMatchmaker(rdb)
-	go mm.Run()
-	mux.HandleFunc("/ws", arena.ServeWS)
-
-
 	srv := &http.Server{
 		Addr:              ":" + cfg.HTTPPort,
 		Handler:           mux,
@@ -105,9 +88,4 @@ func main() {
 		log.Printf("graceful shutdown failed: %v", err)
 	}
 
-
-
-	
-
-	
 }

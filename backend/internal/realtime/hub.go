@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/redis/go-redis/v9"
 )
@@ -14,7 +15,8 @@ import (
 
 type Hub struct {
 	clients map[string]*Client
-	rooms map[string]map[*Client]bool
+	fighters map[string]map[*Client]bool
+	spectators map[string]map[*Client]bool
 	rdb *redis.Client
 	register chan *Client
 	unregister chan *Client
@@ -45,7 +47,8 @@ func (h *Hub) ListenToRedisPubSub() {
 func NewHub(validator TokenValidator, rdb *redis.Client) *Hub {
 	return	&Hub{
 		clients: make(map[string]*Client),
-		rooms: make(map[string]map[*Client]bool),
+		fighters: make(map[string]map[*Client]bool),
+		spectators: make(map[string]map[*Client]bool),
 		rdb: rdb,							
 		register: make(chan *Client),
 		unregister: make(chan *Client),
@@ -68,10 +71,16 @@ func (h *Hub) Run() {
 					close(client.send)
 					delete(h.clients, client.id)
 				}
-				for battleID, roomMap := range h.rooms {
-					delete(roomMap, client)
-					if len(roomMap) == 0 {
-						delete(h.rooms, battleID)
+				for battleID, fMap := range h.fighters {
+					delete(fMap, client)
+					if len(fMap) == 0 {
+						delete(h.fighters, battleID)
+					}
+				}
+				for battleID, sMap := range h.spectators {
+					delete(sMap, client)
+					if len(sMap) == 0 {
+						delete(h.spectators, battleID)
 					}
 				}
 
@@ -79,19 +88,27 @@ func (h *Hub) Run() {
 				
 			case msg := <-h.incoming:
 				switch msg.message.Type {
-				case "join_room":
+				case "spectate":
 					battleID :=	msg.message.BattleID
-					if _, ok := h.rooms[battleID]; !ok {
-						h.rooms[battleID] = make(map[*Client]bool)
+					if _, ok := h.spectators[battleID]; !ok {
+						h.spectators[battleID] = make(map[*Client]bool)
 					}
-					h.rooms[battleID][msg.client] = true
+					h.spectators[battleID][msg.client] = true
 
 				case "chat":
+					if fMap, ok := h.fighters[msg.message.BattleID];
+					!ok || !fMap[msg.client] {
+						continue
+					}
+					
 					data, err := json.Marshal(msg.message)
 					if err!= nil {
 						fmt.Printf("err occured in marsheling")
 						continue
 					}
+					redisKey := "battle:" + msg.message.BattleID + ":msgs"
+					h.rdb.RPush(context.Background(), redisKey, data)
+					h.rdb.Expire(context.Background(), redisKey, 24*time.Hour)
 					h.rdb.Publish(context.Background(), "battle:msg:"+msg.message.BattleID,data)
 
 				case "find_match":
@@ -110,8 +127,17 @@ func (h *Hub) Run() {
 						msg.client.send <- data
 					}
 
+				case "end_battle":
+					if fMap, ok := h.fighters[msg.message.BattleID];
+					!ok || !fMap[msg.client]{
+						continue
+					}
+
+					data, _ := json.Marshal(msg.message)
+					h.rdb.Publish(context.Background(), "battle:msg:"+msg.message.BattleID, data)
+					h.rdb.Publish(context.Background(), "events:battle_ended", msg.message.BattleID																														)
 				}
-			
+																																					
 			case payloadBytes := <-h.redisEvents:
 				var base struct {
 					Type string `json:"type"`
@@ -131,17 +157,17 @@ func (h *Hub) Run() {
 						continue
 					}
 					fighter1, ok := h.clients[payload.Fighter1]; if ok {
-						if _, ok := h.rooms[payload.BattleID]; !ok {
-							h.rooms[payload.BattleID] = make(map[*Client]bool)
+						if _, ok := h.fighters[payload.BattleID]; !ok {
+							h.fighters[payload.BattleID] = make(map[*Client]bool)
 						}
-						h.rooms[payload.BattleID][fighter1] = true
+						h.fighters[payload.BattleID][fighter1] = true
 						fighter1.send <- payloadBytes
 					}
 					fighter2, ok := h.clients[payload.Fighter2]; if ok {
-						if _, ok := h.rooms[payload.BattleID]; !ok {
-							h.rooms[payload.BattleID] = make(map[*Client]bool)
+						if _, ok := h.fighters[payload.BattleID]; !ok {
+							h.fighters[payload.BattleID] = make(map[*Client]bool)
 						}
-						h.rooms[payload.BattleID][fighter2] = true
+						h.fighters[payload.BattleID][fighter2] = true
 						fighter2.send <- payloadBytes
 					}
 				
@@ -150,18 +176,28 @@ func (h *Hub) Run() {
 					if err := json.Unmarshal(payloadBytes, &chatMsg); err != nil {
 						continue
 					}
-					if _, ok := h.rooms[chatMsg.BattleID]; !ok {
-						continue
-					}
-					for c := range h.rooms[chatMsg.BattleID] {
-						select {
-						case c.send <- payloadBytes:
-						default:
-							close(c.send)
-							delete(h.clients, c.id)
+					if fMap, ok := h.fighters[chatMsg.BattleID]; ok {
+						for c := range fMap {
+							select{
+								case c.send<-payloadBytes:
+								default:
+									close(c.send)
+									delete(h.clients, c.id)
+							
+							}
 						}
-						
-						
+					}
+
+					if sMap, ok := h.spectators[chatMsg.BattleID]; ok {
+						for c := range sMap {
+							select {
+								case c.send<-payloadBytes:
+								default:
+									close(c.send)
+									delete(h.clients, c.id)
+								
+							}
+						}
 					}
 
 				}
