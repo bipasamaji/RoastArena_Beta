@@ -17,7 +17,9 @@ export function BattleCard() {
       initial={{ opacity: 0, y: 20, rotateX: 15 }}
       animate={{ opacity: 1, y: 0, rotateX: 0 }}
       transition={{ duration: 0.8, ease: "easeOut" }}
-      className="relative"
+      className="relative w-full max-w-[420px]"
+
+
       style={{ perspective: "1000px" }}
     >
       {/* Glow effect */}

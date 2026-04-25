@@ -8,5 +8,7 @@ export const ROUTES = {
   LEADERBOARD: "/leaderboard",
   LIVE: "/live",
   ROAST: "/roast",
+  MATCHMAKING: "/matchmaking",
+  BATTLE: "/battle",
   NOT_FOUND: "*",
 } as const;

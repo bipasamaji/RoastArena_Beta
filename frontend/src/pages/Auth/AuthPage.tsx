@@ -170,9 +170,9 @@ export default function AuthPage({ isOpen, onClose }: AuthPageProps) {
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.92, y: 24 }}
             transition={{ duration: 0.25, ease: "easeOut" }}
-            className="fixed z-50 top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-full max-w-sm px-4"
+            className="fixed z-50 top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-full max-w-[450px] px-4"
           >
-            <div className="relative bg-[#111] border border-white/10 rounded-2xl p-7 shadow-2xl">
+            <div className="relative min-h-[300px] bg-[#111] border border-white/10 rounded-2xl p-7 shadow-2xl">
               <button
                 onClick={closeAndReset}
                 className="absolute top-4 right-4 text-white/30 hover:text-white/70 transition-colors"

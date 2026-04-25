@@ -2,7 +2,7 @@ import { useState, useEffect } from "react";
 import { motion } from "motion/react";
 import { Flame, Play } from "lucide-react";
 import { Header } from "../../components/layout/Header";
-import { BattleCard, GridBackground, FloatingReactions, ChatBubbles } from "../../features/home";
+import { BattleCard, GridBackground, FloatingReactions } from "../../features/home";
 import AuthPage from "../Auth/AuthPage";
 import { persistAccessToken } from "../../store";
 
@@ -46,7 +46,6 @@ export default function HomePage() {
 
       {/* Floating effects */}
       <FloatingReactions />
-      <ChatBubbles />
 
       {/* Main content */}
       <main className="relative z-10 pt-32 pb-16 px-6">
