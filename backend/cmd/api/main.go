@@ -63,7 +63,7 @@ func main() {
 		cfg.GoogleRedirectURL,
 	)
 
-	h := auth.NewHandler(svc, googleOAuth)
+	h := auth.NewHandler(svc, googleOAuth, cfg.BaseURL)
 	mux := http.NewServeMux()
 	h.Register(mux)
 

@@ -6,17 +6,21 @@ import (
 	"net"
 	"net/http"
 	"net/mail"
+	"net/url"
 	"strings"
 	"time"
 )
 
 type Handler struct {
-	svc    *Service
-	google *GoogleOAuth
+	svc               *Service
+	google            *GoogleOAuth
+	oauthRedirectBase string
 }
 
-func NewHandler(svc *Service, google *GoogleOAuth) *Handler {
-	return &Handler{svc: svc, google: google}
+func NewHandler(svc *Service, google *GoogleOAuth, oauthRedirectBase string) *Handler {
+	base := strings.TrimSpace(oauthRedirectBase)
+	base = strings.TrimRight(base, "/")
+	return &Handler{svc: svc, google: google, oauthRedirectBase: base}
 }
 
 func (h *Handler) Register(mux *http.ServeMux) {
@@ -210,6 +214,11 @@ func (h *Handler) googleStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	redirectURI := h.sanitizeOAuthRedirect(r.URL.Query().Get("redirect_uri"))
+	if redirectURI != "" {
+		http.SetCookie(w, buildOAuthRedirectCookie(redirectURI))
+	}
+
 	state, err := NewState()
 	if err != nil {
 		http.Error(w, "state error", http.StatusInternalServerError)
@@ -287,5 +296,89 @@ func (h *Handler) googleCallback(w http.ResponseWriter, r *http.Request) {
 		Secure:   true,
 		SameSite: http.SameSiteLaxMode,
 	})
+	redirectURI := h.readOAuthRedirect(r)
+	http.SetCookie(w, clearOAuthRedirectCookie())
+	if redirectURI != "" {
+		if target, err := url.Parse(redirectURI); err == nil {
+			q := target.Query()
+			q.Set("accessToken", access)
+			q.Set("auth_provider", "google")
+			target.RawQuery = q.Encode()
+			http.Redirect(w, r, target.String(), http.StatusFound)
+			return
+		}
+	}
 	_ = json.NewEncoder(w).Encode(map[string]string{"access_token": access})
+}
+
+func (h *Handler) sanitizeOAuthRedirect(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || h.oauthRedirectBase == "" {
+		return ""
+	}
+	base, err := url.Parse(h.oauthRedirectBase)
+	if err != nil || base.Scheme == "" || base.Host == "" {
+		return ""
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	if parsed.IsAbs() {
+		if parsed.Scheme != "http" && parsed.Scheme != "https" {
+			return ""
+		}
+		if !sameOrigin(base, parsed) {
+			return ""
+		}
+		return parsed.String()
+	}
+	if strings.HasPrefix(parsed.Path, "/") {
+		resolved := base.ResolveReference(parsed)
+		if !sameOrigin(base, resolved) {
+			return ""
+		}
+		return resolved.String()
+	}
+	return ""
+}
+
+func (h *Handler) readOAuthRedirect(r *http.Request) string {
+	c, err := r.Cookie("oauth_redirect")
+	if err != nil {
+		return ""
+	}
+	decoded, err := url.QueryUnescape(c.Value)
+	if err != nil {
+		return ""
+	}
+	return h.sanitizeOAuthRedirect(decoded)
+}
+
+func sameOrigin(a, b *url.URL) bool {
+	return strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Host, b.Host)
+}
+
+func buildOAuthRedirectCookie(v string) *http.Cookie {
+	return &http.Cookie{
+		Name:     "oauth_redirect",
+		Value:    url.QueryEscape(v),
+		Path:     "/auth/oauth/google",
+		HttpOnly: true,
+		Secure:   true,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   600,
+	}
+}
+
+func clearOAuthRedirectCookie() *http.Cookie {
+	return &http.Cookie{
+		Name:     "oauth_redirect",
+		Value:    "",
+		Path:     "/auth/oauth/google",
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   true,
+		SameSite: http.SameSiteLaxMode,
+	}
 }

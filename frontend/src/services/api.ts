@@ -52,37 +52,24 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
   return (await res.json()) as T;
 }
 
-export type AuthMode = "login" | "signup";
-
-export type RequestOtpResponse = {
-  challengeId: string;
-  resendAfterSec?: number;
-};
-
-export type VerifyOtpResponse = {
-  accessToken?: string;
-  token?: string;
-  user?: unknown;
-};
-
-export function requestEmailOtp(email: string, mode: AuthMode) {
-  return apiFetch<RequestOtpResponse>("/auth/email/request-otp", {
+export function requestEmailOtp(email: string) {
+  return apiFetch<{ status: string }>("/auth/email/request-otp", {
     method: "POST",
-    body: JSON.stringify({ email, mode }),
+    body: JSON.stringify({ email }),
   });
 }
 
-export function verifyEmailOtp(email: string, otp: string, challengeId: string, mode: AuthMode) {
-  return apiFetch<VerifyOtpResponse>("/auth/email/verify-otp", {
+export function verifyEmailOtp(email: string, otp: string) {
+  return apiFetch<{ access_token: string }>("/auth/email/verify-otp", {
     method: "POST",
-    body: JSON.stringify({ email, otp, challengeId, mode }),
+    body: JSON.stringify({ email, otp }),
   });
 }
 
 // add near existing auth helpers
 
-export function getGoogleOAuthUrl(mode: AuthMode) {
+export function getGoogleOAuthUrl() {
   const redirectUri = `${window.location.origin}/?auth_provider=google`;
   const encodedRedirect = encodeURIComponent(redirectUri);
-  return `${API_BASE_URL}/auth/oauth/google?mode=${mode}&redirect_uri=${encodedRedirect}`;
+  return `${API_BASE_URL}/auth/oauth/google/start?redirect_uri=${encodedRedirect}`;
 }

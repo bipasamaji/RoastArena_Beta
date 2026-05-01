@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import { Mail, ArrowRight, X } from "lucide-react";
-import { apiFetch, getGoogleOAuthUrl } from "../../services/api";
+import { getGoogleOAuthUrl, requestEmailOtp, verifyEmailOtp } from "../../services/api";
 import { persistAccessToken } from "../../store";
 
 interface AuthPageProps {
@@ -11,17 +11,6 @@ interface AuthPageProps {
 
 type AuthMode = "login" | "signup";
 type AuthStep = "options" | "email" | "otp";
-
-interface RequestOtpResponse {
-  challengeId: string;
-  resendAfterSec?: number;
-}
-
-interface VerifyOtpResponse {
-  accessToken?: string;
-  token?: string;
-  user?: unknown;
-}
 
 function GoogleIcon() {
   return (
@@ -42,7 +31,6 @@ export default function AuthPage({ isOpen, onClose }: AuthPageProps) {
 
   const [email, setEmail] = useState("");
   const [otp, setOtp] = useState("");
-  const [challengeId, setChallengeId] = useState("");
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -55,7 +43,6 @@ export default function AuthPage({ isOpen, onClose }: AuthPageProps) {
       setStep("options");
       setEmail("");
       setOtp("");
-      setChallengeId("");
       setError("");
       setLoading(false);
       setResendIn(0);
@@ -72,7 +59,6 @@ export default function AuthPage({ isOpen, onClose }: AuthPageProps) {
     setStep("options");
     setEmail("");
     setOtp("");
-    setChallengeId("");
     setError("");
     setLoading(false);
     setResendIn(0);
@@ -91,19 +77,13 @@ export default function AuthPage({ isOpen, onClose }: AuthPageProps) {
       setLoading(true);
       setError("");
 
-      const data = await apiFetch<RequestOtpResponse>("/auth/email/request-otp", {
-        method: "POST",
-        body: JSON.stringify({
-          email: normalizedEmail,
-          mode,
-        }),
-      });
+      await requestEmailOtp(normalizedEmail);
 
       setEmail(normalizedEmail);
-      setChallengeId(data.challengeId);
+
       setStep("otp");
       setOtp("");
-      setResendIn(data.resendAfterSec ?? 30);
+      setResendIn(30);
     } catch (e) {
       const message = e instanceof Error ? e.message : "Could not send OTP. Please try again.";
       setError(message);
@@ -122,18 +102,8 @@ export default function AuthPage({ isOpen, onClose }: AuthPageProps) {
       setLoading(true);
       setError("");
 
-      const data = await apiFetch<VerifyOtpResponse>("/auth/email/verify-otp", {
-        method: "POST",
-        body: JSON.stringify({
-          email,
-          otp: otp.trim(),
-          challengeId,
-          mode,
-        }),
-      });
-
-      const token = data.accessToken ?? data.token;
-      if (token) persistAccessToken(token);
+      const data = await verifyEmailOtp(email, otp.trim());
+      persistAccessToken(data.access_token);
 
       closeAndReset();
     } catch (e) {
@@ -150,7 +120,7 @@ export default function AuthPage({ isOpen, onClose }: AuthPageProps) {
   }
 
   function openOAuthGoogle() {
-    window.location.href = getGoogleOAuthUrl(mode);
+    window.location.href = getGoogleOAuthUrl();
   }
 
   return (
