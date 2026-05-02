@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -52,7 +53,7 @@ func (a *Archiver) Run() {
 				battleID,
 				wsMsg.SenderID,
 				wsMsg.Payload,
-				wsMsg.Timestamp,
+				time.UnixMilli(wsMsg.Timestamp),
 			})
 		}
 		if len(rows)>0 {

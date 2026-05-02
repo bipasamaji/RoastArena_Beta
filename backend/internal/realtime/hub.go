@@ -4,21 +4,68 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/redis/go-redis/v9"
 )
 
+const (
+	BattleDuration     = 5 * time.Minute
+	BattleTickInterval = 30 * time.Second
+	ReconnectWindow    = 1 * time.Minute
+)
+
+// Hub is the central nervous system of the arena. It owns ALL in-memory state
+// and is the single goroutine that mutates that state (via its select loop),
+// eliminating data races without any locks on the maps themselves.
 type Hub struct {
-	clients    map[string]*Client
-	fighters   map[string]map[*Client]bool
-	spectators map[string]map[*Client]bool
-	rdb        *redis.Client
-	register   chan *Client
-	unregister chan *Client
-	incoming   chan ClientMessage
-	validator  TokenValidator
+	// Core connection registry
+	clients map[string]*Client // userID → client
+
+	// Battle room membership
+	fighters   map[string]map[*Client]bool // battleID → set of fighter clients
+	spectators map[string]map[*Client]bool // battleID → set of spectator clients
+
+	// Reverse lookup: userID → battleID (set on match_found, cleared on cleanup)
+	userBattles map[string]string
+
+	// Active battle timers (5-min hard limit)
+	battleTimers map[string]*time.Timer
+	// Per-battle ticker goroutine cancel functions
+	battleTickCancels map[string]context.CancelFunc
+
+	// Reconnect grace timers: userID → pending timer
+	reconnectTimers map[string]*time.Timer
+	// Snapshot of what battle a user was in when they disconnected
+	reconnectBattle map[string]string
+
+	// Infrastructure
+	rdb         *redis.Client
+	register    chan *Client
+	unregister  chan *Client
+	incoming    chan ClientMessage
+	validator   TokenValidator
 	redisEvents chan []byte
+
+	// timerEvents feeds timer-fired actions back into the main select loop
+	// safely (timers fire in their own goroutines, not the hub goroutine).
+	timerEvents chan timerEvent
+
+	mu sync.Mutex // protects battleTimers / battleTickCancels / reconnectTimers only
+}
+
+type timerEventKind int
+
+const (
+	evBattleTimeout timerEventKind = iota
+	evReconnectExpired
+)
+
+type timerEvent struct {
+	kind     timerEventKind
+	battleID string
+	userID   string // for evReconnectExpired
 }
 
 type ClientMessage struct {
@@ -27,6 +74,30 @@ type ClientMessage struct {
 }
 
 type TokenValidator func(token string) (userID string, err error)
+
+// ─── Constructor ──────────────────────────────────────────────────────────────
+
+func NewHub(validator TokenValidator, rdb *redis.Client) *Hub {
+	return &Hub{
+		clients:           make(map[string]*Client),
+		fighters:          make(map[string]map[*Client]bool),
+		spectators:        make(map[string]map[*Client]bool),
+		userBattles:       make(map[string]string),
+		battleTimers:      make(map[string]*time.Timer),
+		battleTickCancels: make(map[string]context.CancelFunc),
+		reconnectTimers:   make(map[string]*time.Timer),
+		reconnectBattle:   make(map[string]string),
+		rdb:               rdb,
+		register:          make(chan *Client),
+		unregister:        make(chan *Client),
+		incoming:          make(chan ClientMessage),
+		validator:         validator,
+		redisEvents:       make(chan []byte, 64),
+		timerEvents:       make(chan timerEvent, 16),
+	}
+}
+
+// ─── Redis PubSub Listener ────────────────────────────────────────────────────
 
 func (h *Hub) ListenToRedisPubSub() {
 	ctx := context.Background()
@@ -38,50 +109,141 @@ func (h *Hub) ListenToRedisPubSub() {
 	}
 }
 
-func NewHub(validator TokenValidator, rdb *redis.Client) *Hub {
-	return &Hub{
-		clients:     make(map[string]*Client),
-		fighters:    make(map[string]map[*Client]bool),
-		spectators:  make(map[string]map[*Client]bool),
-		rdb:         rdb,
-		register:    make(chan *Client),
-		unregister:  make(chan *Client),
-		incoming:    make(chan ClientMessage),
-		validator:   validator,
-		redisEvents: make(chan []byte),
-	}
-}
+// ─── Main Event Loop ──────────────────────────────────────────────────────────
 
 func (h *Hub) Run() {
 	for {
 		select {
 
+		// ── Register ──────────────────────────────────────────────────────────
 		case client := <-h.register:
 			h.clients[client.id] = client
 			h.rdb.SAdd(context.Background(), "online:users", client.id)
 
-		case client := <-h.unregister:
-			if _, ok := h.clients[client.id]; ok {
-				close(client.send)
-				delete(h.clients, client.id)
-				h.rdb.SRem(context.Background(), "online:users", client.id)
-			}
-			for battleID, fMap := range h.fighters {
-				delete(fMap, client)
-				if len(fMap) == 0 {
-					delete(h.fighters, battleID)
+			// Check if this user has a pending reconnect timer
+			h.mu.Lock()
+			pendingBattle, waiting := h.reconnectBattle[client.id]
+			if waiting {
+				if t, ok := h.reconnectTimers[client.id]; ok {
+					t.Stop()
+					delete(h.reconnectTimers, client.id)
 				}
+				delete(h.reconnectBattle, client.id)
 			}
-			for battleID, sMap := range h.spectators {
-				delete(sMap, client)
-				if len(sMap) == 0 {
-					delete(h.spectators, battleID)
+			h.mu.Unlock()
+
+			if waiting {
+				// Re-add to fighters map and notify the room
+				if _, ok := h.fighters[pendingBattle]; !ok {
+					h.fighters[pendingBattle] = make(map[*Client]bool)
 				}
-				h.rdb.SRem(context.Background(), "battle:"+battleID+":spectators", client.id)
+				h.fighters[pendingBattle][client] = true
+				h.userBattles[client.id] = pendingBattle
+
+				reconnMsg, _ := json.Marshal(WSMessage{
+					Type:     "opponent_reconnected",
+					BattleID: pendingBattle,
+				})
+				h.broadcastToBattle(pendingBattle, reconnMsg, nil)
 			}
 
+		// ── Unregister ────────────────────────────────────────────────────────
+		case client := <-h.unregister:
+			if _, ok := h.clients[client.id]; !ok {
+				break
+			}
+			close(client.send)
+			delete(h.clients, client.id)
+			h.rdb.SRem(context.Background(), "online:users", client.id)
+			h.rdb.ZRem(context.Background(), "queue:active", client.id)
+
+			// Remove from spectators (silent)
+			for battleID, sMap := range h.spectators {
+				if sMap[client] {
+					delete(sMap, client)
+					if len(sMap) == 0 {
+						delete(h.spectators, battleID)
+					}
+					h.rdb.SRem(context.Background(), "battle:"+battleID+":spectators", client.id)
+				}
+			}
+
+			// Handle fighter disconnect with reconnection window
+			if battleID, inBattle := h.userBattles[client.id]; inBattle {
+				delete(h.userBattles, client.id)
+
+				if fMap, ok := h.fighters[battleID]; ok {
+					delete(fMap, client)
+					// There's still an opponent in the room — give a reconnect window
+					if len(fMap) > 0 {
+						// Save context for reconnection
+						h.mu.Lock()
+						h.reconnectBattle[client.id] = battleID
+						h.mu.Unlock()
+
+						deadline := time.Now().Add(ReconnectWindow)
+						deadlineMs := deadline.UnixMilli()
+
+						// Notify the battle room
+						discMsg, _ := json.Marshal(map[string]interface{}{
+							"type":              "opponent_disconnected",
+							"battle_id":         battleID,
+							"reconnect_deadline": deadlineMs,
+						})
+						h.broadcastToBattle(battleID, discMsg, nil)
+
+						// Start the reconnect expiry timer
+						h.mu.Lock()
+						h.reconnectTimers[client.id] = time.AfterFunc(ReconnectWindow, func() {
+							h.timerEvents <- timerEvent{
+								kind:     evReconnectExpired,
+								battleID: battleID,
+								userID:   client.id,
+							}
+						})
+						h.mu.Unlock()
+					} else {
+						// Room is empty — clean up the whole battle
+						h.endBattle(battleID, "battle_ended")
+					}
+				}
+			}
+
+		// ── Incoming Client Messages ───────────────────────────────────────────
 		case msg := <-h.incoming:
 			switch msg.message.Type {
+
+			case "find_match":
+				ctx := context.Background()
+
+				// Guard 1: Already in an active battle?
+				if _, inBattle := h.userBattles[msg.client.id]; inBattle {
+					resp, _ := json.Marshal(WSMessage{Type: "already_in_battle"})
+					safeWrite(msg.client.send, resp)
+					continue
+				}
+
+				// Guard 2: Already in queue? (ZScore returns err if member doesn't exist)
+				if _, err := h.rdb.ZScore(ctx, "queue:active", msg.client.id).Result(); err == nil {
+					resp, _ := json.Marshal(WSMessage{Type: "already_queued"})
+					safeWrite(msg.client.send, resp)
+					continue
+				}
+
+				err := h.rdb.ZAdd(ctx, "queue:active", redis.Z{
+					Score:  1000, // ELO — hardcoded for MVP
+					Member: msg.client.id,
+				}).Err()
+				if err != nil {
+					resp, _ := json.Marshal(WSMessage{Type: "matchmaking_failed"})
+					safeWrite(msg.client.send, resp)
+				}
+
+			case "cancel_queue":
+				h.rdb.ZRem(context.Background(), "queue:active", msg.client.id)
+				resp, _ := json.Marshal(WSMessage{Type: "queue_cancelled"})
+				safeWrite(msg.client.send, resp)
+
 			case "spectate":
 				battleID := msg.message.BattleID
 				if _, ok := h.spectators[battleID]; !ok {
@@ -91,45 +253,45 @@ func (h *Hub) Run() {
 				h.rdb.SAdd(context.Background(), "battle:"+battleID+":spectators", msg.client.id)
 
 			case "chat":
-				if fMap, ok := h.fighters[msg.message.BattleID]; !ok || !fMap[msg.client] {
+				battleID := msg.message.BattleID
+				if fMap, ok := h.fighters[battleID]; !ok || !fMap[msg.client] {
 					continue
 				}
+				// Inject authenticated sender identity — never trust client-supplied sender_id
+				msg.message.SenderID = msg.client.id
+
 				data, err := json.Marshal(msg.message)
 				if err != nil {
-					fmt.Printf("err occured in marsheling")
 					continue
 				}
-				redisKey := "battle:" + msg.message.BattleID + ":msgs"
+				redisKey := "battle:" + battleID + ":msgs"
 				h.rdb.RPush(context.Background(), redisKey, data)
 				h.rdb.Expire(context.Background(), redisKey, 24*time.Hour)
-				h.rdb.Publish(context.Background(), "battle:msg:"+msg.message.BattleID, data)
-
-			case "find_match":
-				err := h.rdb.ZAdd(context.Background(), "queue:active", redis.Z{
-					Score:  1000, // elo rating — hardcoded for now
-					Member: msg.client.id,
-				}).Err()
-				if err != nil {
-					response := WSMessage{Type: "matchmaking_failed"}
-					data, err := json.Marshal(response)
-					if err != nil {
-						continue
-					}
-					msg.client.send <- data
-				}
+				h.rdb.Publish(context.Background(), "battle:msg:"+battleID, data)
 
 			case "end_battle":
-				if fMap, ok := h.fighters[msg.message.BattleID]; !ok || !fMap[msg.client] {
+				battleID := msg.message.BattleID
+				if fMap, ok := h.fighters[battleID]; !ok || !fMap[msg.client] {
 					continue
 				}
-				data, _ := json.Marshal(msg.message)
-				h.rdb.Publish(context.Background(), "battle:msg:"+msg.message.BattleID, data)
-				h.rdb.Publish(context.Background(), "events:battle_ended", msg.message.BattleID)
-				// Clean up live battle tracking
-				h.rdb.Del(context.Background(), "battle:"+msg.message.BattleID+":info")
-				h.rdb.Del(context.Background(), "battle:"+msg.message.BattleID+":spectators")
+				h.endBattle(battleID, "battle_ended")
 			}
 
+		// ── Timer Events (fired from goroutines, processed safely here) ────────
+		case ev := <-h.timerEvents:
+			switch ev.kind {
+			case evBattleTimeout:
+				h.endBattle(ev.battleID, "battle_timeout")
+			case evReconnectExpired:
+				// Grace period expired — forfeit on behalf of disconnected user
+				h.mu.Lock()
+				delete(h.reconnectTimers, ev.userID)
+				delete(h.reconnectBattle, ev.userID)
+				h.mu.Unlock()
+				h.endBattle(ev.battleID, "battle_timeout")
+			}
+
+		// ── Redis PubSub Events ───────────────────────────────────────────────
 		case payloadBytes := <-h.redisEvents:
 			var base struct {
 				Type string `json:"type"`
@@ -137,6 +299,7 @@ func (h *Hub) Run() {
 			if err := json.Unmarshal(payloadBytes, &base); err != nil {
 				continue
 			}
+
 			switch base.Type {
 			case "match_found":
 				var payload struct {
@@ -149,56 +312,196 @@ func (h *Hub) Run() {
 					continue
 				}
 
-				// Store live battle info in Redis for the REST API
+				startedAt := time.Now()
+
+				// Persist battle info in Redis (short TTL — we'll delete it ourselves)
 				infoKey := "battle:" + payload.BattleID + ":info"
 				h.rdb.HSet(context.Background(), infoKey,
 					"fighter1", payload.Fighter1,
 					"fighter2", payload.Fighter2,
-					"started_at", fmt.Sprintf("%d", time.Now().Unix()),
+					"started_at", fmt.Sprintf("%d", startedAt.Unix()),
 				)
 				h.rdb.Expire(context.Background(), infoKey, 24*time.Hour)
 
-				if fighter1, ok := h.clients[payload.Fighter1]; ok {
-					if _, ok := h.fighters[payload.BattleID]; !ok {
-						h.fighters[payload.BattleID] = make(map[*Client]bool)
-					}
-					h.fighters[payload.BattleID][fighter1] = true
-					fighter1.send <- payloadBytes
+				// Register fighters in the in-memory room
+				if _, ok := h.fighters[payload.BattleID]; !ok {
+					h.fighters[payload.BattleID] = make(map[*Client]bool)
 				}
-				if fighter2, ok := h.clients[payload.Fighter2]; ok {
-					if _, ok := h.fighters[payload.BattleID]; !ok {
-						h.fighters[payload.BattleID] = make(map[*Client]bool)
+				for _, fid := range []string{payload.Fighter1, payload.Fighter2} {
+					if fc, ok := h.clients[fid]; ok {
+						h.fighters[payload.BattleID][fc] = true
+						h.userBattles[fid] = payload.BattleID
+						safeWrite(fc.send, payloadBytes)
 					}
-					h.fighters[payload.BattleID][fighter2] = true
-					fighter2.send <- payloadBytes
 				}
+
+				// Start the hard 5-minute battle timer
+				battleID := payload.BattleID
+				h.mu.Lock()
+				h.battleTimers[battleID] = time.AfterFunc(BattleDuration, func() {
+					h.timerEvents <- timerEvent{kind: evBattleTimeout, battleID: battleID}
+				})
+				// Start tick goroutine
+				tickCtx, tickCancel := context.WithCancel(context.Background())
+				h.battleTickCancels[battleID] = tickCancel
+				h.mu.Unlock()
+
+				go h.runBattleTicker(tickCtx, battleID, startedAt)
 
 			case "chat":
 				chatMsg := WSMessage{}
 				if err := json.Unmarshal(payloadBytes, &chatMsg); err != nil {
 					continue
 				}
+				// Send to fighters — skip the original sender (they added it optimistically)
 				if fMap, ok := h.fighters[chatMsg.BattleID]; ok {
 					for c := range fMap {
-						select {
-						case c.send <- payloadBytes:
-						default:
+						if c.id == chatMsg.SenderID {
+							continue // skip sender to prevent duplicate
+						}
+						if !safeWrite(c.send, payloadBytes) {
 							close(c.send)
 							delete(h.clients, c.id)
 						}
 					}
 				}
+				// Send to ALL spectators (no optimistic add on their side)
 				if sMap, ok := h.spectators[chatMsg.BattleID]; ok {
 					for c := range sMap {
-						select {
-						case c.send <- payloadBytes:
-						default:
+						if !safeWrite(c.send, payloadBytes) {
 							close(c.send)
 							delete(h.clients, c.id)
 						}
 					}
 				}
+
+			case "battle_tick":
+				// Broadcast the tick to all fighters + spectators for this battle
+				var tick struct {
+					Type     string `json:"type"`
+					BattleID string `json:"battle_id"`
+				}
+				if err := json.Unmarshal(payloadBytes, &tick); err != nil {
+					continue
+				}
+				h.broadcastToBattle(tick.BattleID, payloadBytes, nil)
 			}
 		}
+	}
+}
+
+// ─── Battle Tick Goroutine ────────────────────────────────────────────────────
+
+// runBattleTicker sends a battle_tick message every BattleTickInterval with
+// the remaining seconds, so clients can display a server-authoritative timer.
+func (h *Hub) runBattleTicker(ctx context.Context, battleID string, startedAt time.Time) {
+	ticker := time.NewTicker(BattleTickInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case t := <-ticker.C:
+			elapsed := t.Sub(startedAt)
+			remaining := BattleDuration - elapsed
+			if remaining <= 0 {
+				return
+			}
+			tick, _ := json.Marshal(map[string]interface{}{
+				"type":      "battle_tick",
+				"battle_id": battleID,
+				"remaining": int(remaining.Seconds()),
+			})
+			// Feed the tick through the Redis events channel so the hub goroutine
+			// handles it and can safely read h.fighters / h.spectators.
+			select {
+			case h.redisEvents <- tick:
+			default:
+				// Drop tick if channel is full — non-fatal
+			}
+		}
+	}
+}
+
+// ─── End Battle (all paths converge here) ────────────────────────────────────
+
+// endBattle performs the complete teardown of a battle room:
+//  1. Cancels the hard timer and tick goroutine
+//  2. Broadcasts the end event to all fighters + spectators
+//  3. Publishes events:battle_ended for the archiver worker
+//  4. Deletes all Redis keys for this battle
+//  5. Removes all in-memory state
+func (h *Hub) endBattle(battleID string, reason string) {
+	// Stop timer + ticker (idempotent)
+	h.mu.Lock()
+	if t, ok := h.battleTimers[battleID]; ok {
+		t.Stop()
+		delete(h.battleTimers, battleID)
+	}
+	if cancel, ok := h.battleTickCancels[battleID]; ok {
+		cancel()
+		delete(h.battleTickCancels, battleID)
+	}
+	h.mu.Unlock()
+
+	// Compose the end message
+	endMsg, _ := json.Marshal(map[string]interface{}{
+		"type":      reason,
+		"battle_id": battleID,
+	})
+
+	// Notify all participants
+	h.broadcastToBattle(battleID, endMsg, nil)
+
+	// Publish for the archiver
+	h.rdb.Publish(context.Background(), "events:battle_ended", battleID)
+
+	// Clean Redis state
+	ctx := context.Background()
+	h.rdb.Del(ctx, "battle:"+battleID+":info")
+	h.rdb.Del(ctx, "battle:"+battleID+":spectators")
+
+	// Clean in-memory fighters — update userBattles
+	if fMap, ok := h.fighters[battleID]; ok {
+		for c := range fMap {
+			delete(h.userBattles, c.id)
+		}
+		delete(h.fighters, battleID)
+	}
+	delete(h.spectators, battleID)
+}
+
+// ─── Helpers ─────────────────────────────────────────────────────────────────
+
+// broadcastToBattle sends msg to all fighters and spectators of battleID.
+// If skip is non-nil, that client is excluded (used to skip the sender).
+func (h *Hub) broadcastToBattle(battleID string, msg []byte, skip *Client) {
+	if fMap, ok := h.fighters[battleID]; ok {
+		for c := range fMap {
+			if c == skip {
+				continue
+			}
+			safeWrite(c.send, msg)
+		}
+	}
+	if sMap, ok := h.spectators[battleID]; ok {
+		for c := range sMap {
+			if c == skip {
+				continue
+			}
+			safeWrite(c.send, msg)
+		}
+	}
+}
+
+// safeWrite sends msg to the channel without blocking.
+// Returns false if the channel is closed or full.
+func safeWrite(ch chan []byte, msg []byte) bool {
+	select {
+	case ch <- msg:
+		return true
+	default:
+		return false
 	}
 }

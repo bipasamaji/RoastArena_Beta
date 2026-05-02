@@ -4,24 +4,37 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/gorilla/websocket"
 )
 
+const (
+	// Time allowed to write a message to the peer.
+	writeWait = 10 * time.Second
+	// Time allowed to read the next pong message from the peer.
+	pongWait = 45 * time.Second
+	// Send pings to peer with this period. Must be less than pongWait.
+	pingPeriod = 30 * time.Second
+	// Maximum message size allowed from peer.
+	maxMessageSize = 4096
+)
 
+// Client is a single authenticated WebSocket connection.
 type Client struct {
-	id	string	
-	conn	*websocket.Conn	
-	send	chan []byte	
-	hub	*Hub
+	id   string
+	conn *websocket.Conn
+	send chan []byte
+	hub  *Hub
 }
 
+// WSMessage is the envelope for all WebSocket protocol messages.
 type WSMessage struct {
-	Type      string          `json:"type"`
-	BattleID  string          `json:"battle_id,omitempty"`
-	SenderID  string          `json:"sender_id,omitempty"`
-	Payload   json.RawMessage `json:"payload"`
-	Timestamp int64           `json:"ts"`
+	Type     string          `json:"type"`
+	BattleID string          `json:"battle_id,omitempty"`
+	SenderID string          `json:"sender_id,omitempty"`
+	Payload  json.RawMessage `json:"payload,omitempty"`
+	Timestamp int64          `json:"ts,omitempty"`
 }
 
 var upgrader = websocket.Upgrader{
@@ -30,68 +43,103 @@ var upgrader = websocket.Upgrader{
 	CheckOrigin:     func(r *http.Request) bool { return true },
 }
 
+// ─── Write Pump ───────────────────────────────────────────────────────────────
 
+// writePump pumps messages from the hub's send channel to the WebSocket.
+// It also sends periodic pings to detect dead connections.
 func (c *Client) writePump() {
-	defer c.conn.Close()
-
-	for message := range c.send {
-		if err:=c.conn.WriteMessage(websocket.TextMessage, message); err !=nil{
-			break;
-		}
-				
-	}
-}
-
-
-func (c *Client) readPump() {
+	ticker := time.NewTicker(pingPeriod)
 	defer func() {
-		c.hub.unregister<-c
+		ticker.Stop()
 		c.conn.Close()
 	}()
 
 	for {
-		var env WSMessage
-		if err := c.conn.ReadJSON(&env); err != nil {
-			break
+		select {
+		case message, ok := <-c.send:
+			c.conn.SetWriteDeadline(time.Now().Add(writeWait))
+			if !ok {
+				// Hub closed the channel.
+				c.conn.WriteMessage(websocket.CloseMessage, []byte{})
+				return
+			}
+			if err := c.conn.WriteMessage(websocket.TextMessage, message); err != nil {
+				return
+			}
+
+		case <-ticker.C:
+			c.conn.SetWriteDeadline(time.Now().Add(writeWait))
+			if err := c.conn.WriteMessage(websocket.PingMessage, nil); err != nil {
+				return
+			}
 		}
-
-		c.hub.incoming <- ClientMessage{client: c, message: env}
 	}
-
 }
 
-func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
+// ─── Read Pump ────────────────────────────────────────────────────────────────
 
+// readPump pumps messages from the WebSocket to the hub.
+// It sets a read deadline refreshed on every pong, enabling fast detection
+// of dropped connections (within ~45 seconds).
+func (c *Client) readPump() {
+	defer func() {
+		c.hub.unregister <- c
+		c.conn.Close()
+	}()
+
+	c.conn.SetReadLimit(maxMessageSize)
+	c.conn.SetReadDeadline(time.Now().Add(pongWait))
+	c.conn.SetPongHandler(func(string) error {
+		c.conn.SetReadDeadline(time.Now().Add(pongWait))
+		return nil
+	})
+
+	for {
+		var env WSMessage
+		if err := c.conn.ReadJSON(&env); err != nil {
+			if websocket.IsUnexpectedCloseError(err,
+				websocket.CloseGoingAway,
+				websocket.CloseAbnormalClosure,
+				websocket.CloseNormalClosure,
+			) {
+				fmt.Printf("ws read error client=%s: %v\n", c.id, err)
+			}
+			break
+		}
+		// Reset read deadline on every real message (not just pongs)
+		c.conn.SetReadDeadline(time.Now().Add(pongWait))
+		c.hub.incoming <- ClientMessage{client: c, message: env}
+	}
+}
+
+// ─── HTTP Upgrade Handler ─────────────────────────────────────────────────────
+
+func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	tokenString := r.URL.Query().Get("token")
 	userID, err := h.validator(tokenString)
-
-	if err!=nil{
+	if err != nil {
+		fmt.Printf("ws upgrade error (unauthorized): %v\n", err)
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
 
-	c, err := upgrader.Upgrade(w, r, nil)
+	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
-		fmt.Printf("there is some error")
+		fmt.Printf("ws upgrade error: %v\n", err)
 		return
 	}
 
-
+	fmt.Printf("ws client connected: %s\n", userID)
 
 	client := &Client{
-		id: userID,
-		conn: c,
+		id:   userID,
+		conn: conn,
 		send: make(chan []byte, 256),
-		hub: h,
+		hub:  h,
 	}
 
+	h.register <- client
 
-	h.register<-client																																																																						
-	go client.writePump();
-
-	client.readPump();
-
-	
-
-
+	go client.writePump()
+	client.readPump() // blocks until disconnect
 }

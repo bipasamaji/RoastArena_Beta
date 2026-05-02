@@ -1,7 +1,7 @@
 import { useEffect, useCallback, useState, useRef } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import { Swords, X } from "lucide-react";
-import { useWebSocket, type WSMessage } from "../../../hooks/useWebSocket";
+import { useWS } from "../../../app/WSContext";
 
 interface Props {
   onCancel: () => void;
@@ -25,10 +25,10 @@ function AnimatedDots() {
 }
 
 const PULSE_RINGS = [
-  { delay: 0, borderColor: "rgba(0,240,255,0.5)" },
+  { delay: 0,    borderColor: "rgba(0,240,255,0.5)"  },
   { delay: 0.65, borderColor: "rgba(0,240,255,0.35)" },
-  { delay: 1.3, borderColor: "rgba(0,240,255,0.2)" },
-  { delay: 1.95, borderColor: "rgba(0,240,255,0.1)" },
+  { delay: 1.3,  borderColor: "rgba(0,240,255,0.2)"  },
+  { delay: 1.95, borderColor: "rgba(0,240,255,0.1)"  },
 ];
 
 export function MatchmakingScreen({ onCancel, onMatchFound }: Props) {
@@ -36,44 +36,47 @@ export function MatchmakingScreen({ onCancel, onMatchFound }: Props) {
   const [flashVisible, setFlashVisible] = useState(false);
   const [battleId, setBattleId] = useState<string>("");
 
-  const handleMessage = useCallback(
-    (msg: WSMessage) => {
+  const { send, isConnected, subscribe } = useWS();
+
+  // Track whether we've sent find_match for this mount so we never double-send.
+  const hasQueuedRef = useRef(false);
+  // Keep a stable ref to onMatchFound to use in cleanup without stale closure.
+  const onMatchFoundRef = useRef(onMatchFound);
+  useEffect(() => { onMatchFoundRef.current = onMatchFound; }, [onMatchFound]);
+
+  // Message handler — subscribe once, auto-cleans on unmount
+  useEffect(() => {
+    return subscribe((msg) => {
       if (msg.type === "match_found") {
         const bid = (msg.battle_id ?? "") as string;
         setBattleId(bid);
         setStatus("found");
         setFlashVisible(true);
-        setTimeout(() => onMatchFound(bid), 1200);
+        setTimeout(() => onMatchFoundRef.current(bid), 1200);
       }
-    },
-    [onMatchFound]
-  );
+    });
+  }, [subscribe]);
 
-  const { send, isConnected } = useWebSocket({
-    onMessage: handleMessage,
-  });
-
-  const hasQueuedRef = useRef(false);
-
-  // Send find_match as soon as socket opens or is already open
+  // Send find_match exactly once when connected and not already queued.
   useEffect(() => {
-    // Only send find_match if we are actively searching and haven't sent it yet
-    if (status !== "searching" || hasQueuedRef.current) return;
+    if (!isConnected || hasQueuedRef.current || status !== "searching") return;
+    hasQueuedRef.current = true;
+    send({ type: "find_match" });
+  }, [isConnected, status, send]);
 
-    // Small delay to let the connection settle
-    const t = setTimeout(() => {
-      hasQueuedRef.current = true;
-      send({ type: "find_match" });
-    }, 300);
-    return () => clearTimeout(t);
-    // Re-run if connection status changes
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isConnected, status]);
+  // On unmount: send cancel_queue if we sent find_match but didn't get a match yet.
+  useEffect(() => {
+    return () => {
+      if (hasQueuedRef.current) {
+        send({ type: "cancel_queue" });
+      }
+    };
+  }, [send]);
 
-  const handleCancel = () => {
-    // No explicit cancel WS message in the current protocol — just navigate away
+  const handleCancel = useCallback(() => {
+    // cancel_queue is sent by the unmount cleanup above when the screen unmounts.
     onCancel();
-  };
+  }, [onCancel]);
 
   const pulseDuration = status === "found" ? 1.0 : 2.8;
 
