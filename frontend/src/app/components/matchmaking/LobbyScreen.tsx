@@ -1,18 +1,42 @@
 import { motion } from "motion/react";
 import { Swords, Zap, Users, Trophy, Flame } from "lucide-react";
+import { useEffect, useState } from "react";
+import { getArenaStats, getLeaderboard } from "../../../services/api";
 
 interface Props {
   onPlay: () => void;
 }
 
-const stats = [
-  { label: "Online Now", value: "1,247", icon: Users },
-  { label: "Battles Today", value: "8,391", icon: Flame },
-  { label: "Top Roaster", value: "RoastKing", icon: Trophy },
-];
+
 
 export function LobbyScreen({ onPlay }: Props) {
+  const [onlineCount, setOnlineCount] = useState<string>("—");
+  const [liveBattles, setLiveBattles] = useState<string>("—");
+  const [topRoaster, setTopRoaster] = useState<string>("—");
+
+  useEffect(() => {
+    getArenaStats()
+      .then((s) => {
+        setOnlineCount(s.online_users.toLocaleString());
+        setLiveBattles(s.live_battles.toLocaleString());
+      })
+      .catch(() => {/* silently fail */});
+
+    getLeaderboard(1)
+      .then((res) => {
+        if (res.leaderboard?.[0]) setTopRoaster(res.leaderboard[0].alias);
+      })
+      .catch(() => {});
+  }, []);
+
+  const stats = [
+    { label: "Online Now",    value: onlineCount, icon: Users  },
+    { label: "Live Battles",  value: liveBattles,  icon: Flame  },
+    { label: "Top Roaster",   value: topRoaster,   icon: Trophy },
+  ];
+
   return (
+
     <motion.div
       key="lobby"
       initial={{ opacity: 0 }}

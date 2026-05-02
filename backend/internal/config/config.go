@@ -21,6 +21,13 @@ type Config struct {
 
 	BaseURL string
 
+	// CORSOrigin is the single allowed frontend origin for CORS headers.
+	// Must NOT be "*" when credentials:include is used.
+	CORSOrigin string
+
+	RedisAddr     string
+	RedisPassword string
+
 	GoogleClientID     string
 	GoogleClientSecret string
 	GoogleRedirectURL  string
@@ -46,7 +53,11 @@ func Load() *Config {
 		JWTAudience: envOrDefault("JWT_AUDIENCE", "rhy-clients"),
 		JWTKeyID: os.Getenv("JWT_KEY_ID"),
 
-		BaseURL: os.Getenv("BASE_URL"),
+		BaseURL:    os.Getenv("BASE_URL"),
+		CORSOrigin: envOrDefault("CORS_ORIGIN", "http://localhost:5173"),
+
+		RedisAddr:     envOrDefault("REDIS_ADDR", "localhost:6379"),
+		RedisPassword: os.Getenv("REDIS_PASSWORD"),
 
 		GoogleClientID:     os.Getenv("GOOGLE_CLIENT_ID"),
 		GoogleClientSecret: os.Getenv("GOOGLE_CLIENT_SECRET"),

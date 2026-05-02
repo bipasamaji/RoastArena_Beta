@@ -46,10 +46,10 @@ func (m *Matchmaker) Run()	{
 		battleID := uuid.New().String()
 
 		payload := map[string]interface{}{
-			"type": "match_found",
+			"type":     "match_found",
 			"battle_id": battleID,
 			"fighter1": fighter1,
-			"figher2": fighter2,
+			"fighter2": fighter2,
 		}
 
 		data, _ := json.Marshal(payload)

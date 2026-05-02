@@ -32,7 +32,7 @@ func main() {
 	defer pool.Close()
 
 	// 2. Initialize Redis
-	rdb, err := redis.NewRedisClient(ctx, "addr", "password", 0)
+	rdb, err := redis.NewRedisClient(ctx, cfg.RedisAddr, cfg.RedisPassword, 0)
 	if err != nil {
 		log.Fatalf("redis connection failed: %v", err)
 	}

@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useCallback, useState, useRef } from "react";
 import { motion, AnimatePresence } from "motion/react";
-import { Swords, X, Radio } from "lucide-react";
+import { Swords, X } from "lucide-react";
+import { useWebSocket, type WSMessage } from "../../../hooks/useWebSocket";
 
 interface Props {
   onCancel: () => void;
-  onMatchFound: () => void;
+  onMatchFound: (battleId: string) => void;
 }
 
 function AnimatedDots() {
@@ -33,24 +34,46 @@ const PULSE_RINGS = [
 export function MatchmakingScreen({ onCancel, onMatchFound }: Props) {
   const [status, setStatus] = useState<"searching" | "found">("searching");
   const [flashVisible, setFlashVisible] = useState(false);
+  const [battleId, setBattleId] = useState<string>("");
 
+  const handleMessage = useCallback(
+    (msg: WSMessage) => {
+      if (msg.type === "match_found") {
+        const bid = (msg.battle_id ?? "") as string;
+        setBattleId(bid);
+        setStatus("found");
+        setFlashVisible(true);
+        setTimeout(() => onMatchFound(bid), 1200);
+      }
+    },
+    [onMatchFound]
+  );
+
+  const { send, isConnected } = useWebSocket({
+    onMessage: handleMessage,
+  });
+
+  const hasQueuedRef = useRef(false);
+
+  // Send find_match as soon as socket opens or is already open
   useEffect(() => {
-    const t1 = setTimeout(() => {
-      setStatus("found");
-    }, 4000);
-    const t2 = setTimeout(() => {
-      setFlashVisible(true);
-    }, 4500);
-    const t3 = setTimeout(() => {
-      onMatchFound();
-    }, 5200);
+    // Only send find_match if we are actively searching and haven't sent it yet
+    if (status !== "searching" || hasQueuedRef.current) return;
 
-    return () => {
-      clearTimeout(t1);
-      clearTimeout(t2);
-      clearTimeout(t3);
-    };
-  }, [onMatchFound]);
+    // Small delay to let the connection settle
+    const t = setTimeout(() => {
+      hasQueuedRef.current = true;
+      send({ type: "find_match" });
+    }, 300);
+    return () => clearTimeout(t);
+    // Re-run if connection status changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isConnected, status]);
+
+  const handleCancel = () => {
+    // No explicit cancel WS message in the current protocol — just navigate away
+    onCancel();
+  };
 
   const pulseDuration = status === "found" ? 1.0 : 2.8;
 
@@ -68,8 +91,7 @@ export function MatchmakingScreen({ onCancel, onMatchFound }: Props) {
       <div
         className="absolute inset-0 pointer-events-none"
         style={{
-          backgroundImage:
-            "radial-gradient(rgba(255,255,255,0.04) 1px, transparent 1px)",
+          backgroundImage: "radial-gradient(rgba(255,255,255,0.04) 1px, transparent 1px)",
           backgroundSize: "28px 28px",
         }}
       />
@@ -88,36 +110,22 @@ export function MatchmakingScreen({ onCancel, onMatchFound }: Props) {
       </AnimatePresence>
 
       {/* Center animation container */}
-      <div
-        className="relative flex items-center justify-center"
-        style={{ width: 320, height: 320 }}
-      >
-        {/* Background ambient glow */}
+      <div className="relative flex items-center justify-center" style={{ width: 320, height: 320 }}>
         <div
           className="absolute pointer-events-none"
           style={{
             width: 220,
             height: 220,
-            background:
-              "radial-gradient(circle, rgba(0,240,255,0.1) 0%, transparent 65%)",
+            background: "radial-gradient(circle, rgba(0,240,255,0.1) 0%, transparent 65%)",
             filter: "blur(30px)",
           }}
         />
-
-        {/* Pulsing rings */}
         {PULSE_RINGS.map((ring, i) => (
           <motion.div
             key={i}
             className="absolute rounded-full"
-            style={{
-              width: 140,
-              height: 140,
-              border: `1px solid ${ring.borderColor}`,
-            }}
-            animate={{
-              scale: [1, status === "found" ? 3.2 : 2.6],
-              opacity: [0.75, 0],
-            }}
+            style={{ width: 140, height: 140, border: `1px solid ${ring.borderColor}` }}
+            animate={{ scale: [1, status === "found" ? 3.2 : 2.6], opacity: [0.75, 0] }}
             transition={{
               duration: pulseDuration,
               repeat: Infinity,
@@ -126,15 +134,9 @@ export function MatchmakingScreen({ onCancel, onMatchFound }: Props) {
             }}
           />
         ))}
-
-        {/* Radar sweep arc */}
         <motion.div
           className="absolute rounded-full"
-          style={{
-            width: 200,
-            height: 200,
-            border: "1px solid rgba(0,240,255,0.08)",
-          }}
+          style={{ width: 200, height: 200, border: "1px solid rgba(0,240,255,0.08)" }}
           animate={{ rotate: 360 }}
           transition={{ duration: status === "found" ? 0.8 : 3, repeat: Infinity, ease: "linear" }}
         >
@@ -145,27 +147,16 @@ export function MatchmakingScreen({ onCancel, onMatchFound }: Props) {
               left: "50%",
               width: 2,
               height: "50%",
-              background:
-                "linear-gradient(to bottom, rgba(0,240,255,0.7), transparent)",
+              background: "linear-gradient(to bottom, rgba(0,240,255,0.7), transparent)",
               transformOrigin: "bottom center",
               transform: "translateX(-50%)",
               borderRadius: 2,
             }}
           />
         </motion.div>
-
-        {/* Center icon */}
         <motion.div
-          animate={
-            status === "found"
-              ? { y: [0, -4, 0], scale: [1, 1.08, 1] }
-              : { y: [-5, 5, -5] }
-          }
-          transition={{
-            duration: status === "found" ? 0.6 : 4,
-            repeat: Infinity,
-            ease: "easeInOut",
-          }}
+          animate={status === "found" ? { y: [0, -4, 0], scale: [1, 1.08, 1] } : { y: [-5, 5, -5] }}
+          transition={{ duration: status === "found" ? 0.6 : 4, repeat: Infinity, ease: "easeInOut" }}
           className="relative z-10 flex items-center justify-center rounded-full"
           style={{
             width: 96,
@@ -207,26 +198,11 @@ export function MatchmakingScreen({ onCancel, onMatchFound }: Props) {
               exit={{ opacity: 0, y: -8 }}
               transition={{ duration: 0.3 }}
             >
-              <h2
-                style={{
-                  color: "#ffffff",
-                  letterSpacing: "0.18em",
-                  fontSize: "1.05rem",
-                  fontWeight: 500,
-                }}
-              >
+              <h2 style={{ color: "#ffffff", letterSpacing: "0.18em", fontSize: "1.05rem", fontWeight: 500 }}>
                 Searching for Opponent
                 <AnimatedDots />
               </h2>
-              <p
-                className="mt-2"
-                style={{
-                  color: "rgba(255,255,255,0.3)",
-                  letterSpacing: "0.12em",
-                  fontSize: "0.7rem",
-                  fontWeight: 300,
-                }}
-              >
+              <p className="mt-2" style={{ color: "rgba(255,255,255,0.3)", letterSpacing: "0.12em", fontSize: "0.7rem", fontWeight: 300 }}>
                 Connecting players in real time
               </p>
             </motion.div>
@@ -238,27 +214,11 @@ export function MatchmakingScreen({ onCancel, onMatchFound }: Props) {
               exit={{ opacity: 0 }}
               transition={{ duration: 0.4, type: "spring", bounce: 0.3 }}
             >
-              <h2
-                style={{
-                  color: "#00f0ff",
-                  letterSpacing: "0.22em",
-                  fontSize: "1.1rem",
-                  fontWeight: 600,
-                  textShadow: "0 0 20px rgba(0,240,255,0.6)",
-                }}
-              >
+              <h2 style={{ color: "#00f0ff", letterSpacing: "0.22em", fontSize: "1.1rem", fontWeight: 600, textShadow: "0 0 20px rgba(0,240,255,0.6)" }}>
                 MATCH FOUND!
               </h2>
-              <p
-                className="mt-2"
-                style={{
-                  color: "rgba(255,255,255,0.4)",
-                  letterSpacing: "0.12em",
-                  fontSize: "0.7rem",
-                }}
-              >
-                Preparing the arena
-                <AnimatedDots />
+              <p className="mt-2" style={{ color: "rgba(255,255,255,0.4)", letterSpacing: "0.12em", fontSize: "0.7rem" }}>
+                Battle ID: {battleId.slice(0, 8)}…
               </p>
             </motion.div>
           )}
@@ -277,13 +237,7 @@ export function MatchmakingScreen({ onCancel, onMatchFound }: Props) {
           transition={{ duration: 1.2, repeat: Infinity }}
           style={{ width: 6, height: 6, borderRadius: "50%", background: "#00f0ff" }}
         />
-        <span
-          style={{
-            color: "rgba(255,255,255,0.25)",
-            fontSize: "0.65rem",
-            letterSpacing: "0.15em",
-          }}
-        >
+        <span style={{ color: "rgba(255,255,255,0.25)", fontSize: "0.65rem", letterSpacing: "0.15em" }}>
           LIVE MATCHMAKING
         </span>
       </motion.div>
@@ -296,13 +250,9 @@ export function MatchmakingScreen({ onCancel, onMatchFound }: Props) {
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 10 }}
             transition={{ delay: 0.5 }}
-            whileHover={{
-              scale: 1.03,
-              borderColor: "rgba(255,255,255,0.2)",
-              color: "rgba(255,255,255,0.65)",
-            }}
+            whileHover={{ scale: 1.03, borderColor: "rgba(255,255,255,0.2)", color: "rgba(255,255,255,0.65)" }}
             whileTap={{ scale: 0.97 }}
-            onClick={onCancel}
+            onClick={handleCancel}
             className="mt-14 flex items-center gap-2 uppercase"
             style={{
               padding: "12px 36px",

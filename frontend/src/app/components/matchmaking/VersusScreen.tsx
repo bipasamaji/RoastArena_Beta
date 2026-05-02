@@ -163,9 +163,11 @@ function PlayerCard({ player, accentColor, side }: PlayerCardProps) {
 
 interface Props {
   onComplete: () => void;
+  battleId?: string;
 }
 
-export function VersusScreen({ onComplete }: Props) {
+
+export function VersusScreen({ onComplete, battleId = "" }: Props) {
   const [count, setCount] = useState(3);
   const [phase, setPhase] = useState<"countdown" | "fight" | "done">("countdown");
 

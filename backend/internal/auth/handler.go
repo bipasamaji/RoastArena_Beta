@@ -15,21 +15,52 @@ type Handler struct {
 	svc               *Service
 	google            *GoogleOAuth
 	oauthRedirectBase string
+	corsOrigin        string // e.g. "http://localhost:5173"
 }
 
-func NewHandler(svc *Service, google *GoogleOAuth, oauthRedirectBase string) *Handler {
+func NewHandler(svc *Service, google *GoogleOAuth, oauthRedirectBase string, corsOrigin string) *Handler {
 	base := strings.TrimSpace(oauthRedirectBase)
 	base = strings.TrimRight(base, "/")
-	return &Handler{svc: svc, google: google, oauthRedirectBase: base}
+	return &Handler{
+		svc:               svc,
+		google:            google,
+		oauthRedirectBase: base,
+		corsOrigin:        strings.TrimSpace(corsOrigin),
+	}
 }
 
 func (h *Handler) Register(mux *http.ServeMux) {
-	mux.HandleFunc("/auth/email/request-otp", h.requestOTP)
-	mux.HandleFunc("/auth/email/verify-otp", h.verifyOTP)
-	mux.HandleFunc("/auth/oauth/google/start", h.googleStart)
+	cors := h.corsMiddleware
+	mux.HandleFunc("/auth/email/request-otp", cors(h.requestOTP))
+	mux.HandleFunc("/auth/email/verify-otp", cors(h.verifyOTP))
+	mux.HandleFunc("/auth/oauth/google/start", cors(h.googleStart))
 	mux.HandleFunc("/auth/oauth/google/callback", h.googleCallback)
-	mux.HandleFunc("/auth/refresh", h.refresh)
-	mux.HandleFunc("/auth/logout", h.logout)
+	mux.HandleFunc("/auth/refresh", cors(h.refresh))
+	mux.HandleFunc("/auth/logout", cors(h.logout))
+}
+
+// corsMiddleware reflects the exact request Origin (when it matches the allowed
+// origin) instead of using "*". This is required when credentials:include is set
+// — browsers forbid wildcards in that mode.
+func (h *Handler) corsMiddleware(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		origin := r.Header.Get("Origin")
+		allowed := h.corsOrigin
+		if allowed == "" {
+			allowed = origin // dev fallback: allow whatever origin is asking
+		}
+		if origin != "" {
+			w.Header().Set("Access-Control-Allow-Origin", allowed)
+			w.Header().Set("Access-Control-Allow-Credentials", "true")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+		}
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next(w, r)
+	}
 }
 
 type requestOTPInput struct {
@@ -153,7 +184,7 @@ func (h *Handler) verifyOTP(w http.ResponseWriter, r *http.Request) {
 		Value:    refresh,
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   true,
+		Secure:   false, // set true in production (HTTPS only)
 		SameSite: http.SameSiteLaxMode,
 	})
 	_ = json.NewEncoder(w).Encode(map[string]string{"access_token": access})
@@ -180,7 +211,7 @@ func (h *Handler) refresh(w http.ResponseWriter, r *http.Request) {
 		Value:    refresh,
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   true,
+		Secure:   false, // set true in production (HTTPS only)
 		SameSite: http.SameSiteLaxMode,
 	})
 	_ = json.NewEncoder(w).Encode(map[string]string{"access_token": access})
@@ -202,7 +233,7 @@ func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
 		MaxAge:   -1,
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   true,
+		Secure:   false, // set true in production (HTTPS only)
 		SameSite: http.SameSiteLaxMode,
 	})
 	w.WriteHeader(http.StatusNoContent)
@@ -284,7 +315,7 @@ func (h *Handler) googleCallback(w http.ResponseWriter, r *http.Request) {
 		Value:    refresh,
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   true,
+		Secure:   false, // set true in production (HTTPS only)
 		SameSite: http.SameSiteLaxMode,
 	})
 	http.SetCookie(w, &http.Cookie{
@@ -293,7 +324,7 @@ func (h *Handler) googleCallback(w http.ResponseWriter, r *http.Request) {
 		Path:     "/auth/oauth/google",
 		MaxAge:   -1,
 		HttpOnly: true,
-		Secure:   true,
+		Secure:   false, // set true in production (HTTPS only)
 		SameSite: http.SameSiteLaxMode,
 	})
 	redirectURI := h.readOAuthRedirect(r)
@@ -365,7 +396,7 @@ func buildOAuthRedirectCookie(v string) *http.Cookie {
 		Value:    url.QueryEscape(v),
 		Path:     "/auth/oauth/google",
 		HttpOnly: true,
-		Secure:   true,
+		Secure:   false, // set true in production (HTTPS only)
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   600,
 	}
@@ -378,7 +409,7 @@ func clearOAuthRedirectCookie() *http.Cookie {
 		Path:     "/auth/oauth/google",
 		MaxAge:   -1,
 		HttpOnly: true,
-		Secure:   true,
+		Secure:   false, // set true in production (HTTPS only)
 		SameSite: http.SameSiteLaxMode,
 	}
 }

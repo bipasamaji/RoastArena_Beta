@@ -10,6 +10,7 @@ type Screen = "lobby" | "searching" | "versus";
 
 export default function MatchmakingPage() {
   const [screen, setScreen] = useState<Screen>("lobby");
+  const [battleId, setBattleId] = useState<string>("");
   const navigate = useNavigate();
 
   return (
@@ -30,14 +31,18 @@ export default function MatchmakingPage() {
           <MatchmakingScreen
             key="searching"
             onCancel={() => setScreen("lobby")}
-            onMatchFound={() => setScreen("versus")}
+            onMatchFound={(bid) => {
+              setBattleId(bid);
+              setScreen("versus");
+            }}
           />
         )}
 
         {screen === "versus" && (
           <VersusScreen
             key="versus"
-            onComplete={() => navigate(ROUTES.BATTLE)}
+            battleId={battleId}
+            onComplete={() => navigate(`${ROUTES.BATTLE}?battle_id=${battleId}`)}
           />
         )}
       </AnimatePresence>

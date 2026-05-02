@@ -12,6 +12,7 @@ import (
 	"github.com/RajThak-998/rhy/backend/internal/config"
 	"github.com/RajThak-998/rhy/backend/internal/user"
 	"github.com/RajThak-998/rhy/backend/pkg/postgres"
+	rdb "github.com/RajThak-998/rhy/backend/pkg/redis"
 	"github.com/joho/godotenv"
 )
 
@@ -31,6 +32,11 @@ func main() {
 		log.Fatalf("postgres connection failed: %v", err)
 	}
 	defer pool.Close()
+
+	redisClient, err := rdb.NewRedisClient(ctx, cfg.RedisAddr, cfg.RedisPassword, 0)
+	if err != nil {
+		log.Fatalf("redis connection failed: %v", err)
+	}
 
 	repo := user.NewUserRepository(pool)
 	jwtIssuer := auth.NewJWTIssuer(
@@ -63,9 +69,17 @@ func main() {
 		cfg.GoogleRedirectURL,
 	)
 
-	h := auth.NewHandler(svc, googleOAuth, cfg.BaseURL)
 	mux := http.NewServeMux()
-	h.Register(mux)
+
+	// Auth routes
+	authHandler := auth.NewHandler(svc, googleOAuth, cfg.BaseURL, cfg.CORSOrigin)
+	authHandler.Register(mux)
+
+	// User / data API routes
+	userHandler := user.NewHandler(repo, func(token string) (string, error) {
+		return jwtIssuer.ValidateAccessToken(token)
+	}, redisClient, cfg.CORSOrigin)
+	userHandler.Register(mux)
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.HTTPPort,
@@ -87,5 +101,4 @@ func main() {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		log.Printf("graceful shutdown failed: %v", err)
 	}
-
 }

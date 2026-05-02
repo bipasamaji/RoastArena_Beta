@@ -76,6 +76,54 @@ func (r *UserRepository) GetUserByID(ctx context.Context, id string) (*User, err
 	return &u, nil
 }
 
+// GetUserProfile returns the full stats profile for the dashboard.
+func (r *UserRepository) GetUserProfile(ctx context.Context, id string) (*User, error) {
+	const q = `SELECT id, email_hash, alias, elo, wins, losses, total_battles,
+		win_streak, created_at, last_active, banned_at, shadow_ban, title, verified
+		FROM users WHERE id = $1`
+
+	var u User
+	err := r.pool.QueryRow(ctx, q, id).Scan(
+		&u.ID, &u.EmailHash, &u.Alias, &u.Elo, &u.Wins, &u.Losses,
+		&u.TotalBattles, &u.WinStreak, &u.CreatedAt, &u.LastActive,
+		&u.BannedAt, &u.ShadowBan, &u.Title, &u.Verified,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrUserNotFound
+		}
+		return nil, err
+	}
+	return &u, nil
+}
+
+// GetLeaderboard returns top N users sorted by elo descending (non-banned).
+func (r *UserRepository) GetLeaderboard(ctx context.Context, limit int) ([]*User, error) {
+	const q = `SELECT id, alias, elo, wins, losses, total_battles, win_streak, title
+		FROM users WHERE banned_at IS NULL ORDER BY elo DESC LIMIT $1`
+
+	rows, err := r.pool.Query(ctx, q, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var users []*User
+	for rows.Next() {
+		var u User
+		if err := rows.Scan(
+			&u.ID, &u.Alias, &u.Elo, &u.Wins, &u.Losses,
+			&u.TotalBattles, &u.WinStreak, &u.Title,
+		); err != nil {
+			return nil, err
+		}
+		users = append(users, &u)
+	}
+	return users, rows.Err()
+}
+
+
+
 type OTPChallenge struct {
 	ID         string
 	EmailHash  string

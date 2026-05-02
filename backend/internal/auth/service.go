@@ -67,12 +67,20 @@ func (s *Service) RequestEmailOTP(ctx context.Context, email, ip string) error {
 		return err
 	}
 
-	if err := s.mailer.SendOTP(ctx, email, otp); err != nil {
-		log.Printf("auth otp send failed email=%s err=%v", maskedEmail, err)
-		return err
-	}
+	// Print OTP prominently for local development
+	log.Printf("\n=========================================\n")
+	log.Printf("🔥 DEV MODE: OTP for %s is: %s", email, otp)
+	log.Printf("=========================================\n")
 
-	log.Printf("auth otp sent email=%s", maskedEmail)
+	// Send email asynchronously so that SMTP timeouts don't hang the user's API request
+	go func() {
+		if err := s.mailer.SendOTP(context.Background(), email, otp); err != nil {
+			log.Printf("auth otp send failed email=%s err=%v", maskedEmail, err)
+		} else {
+			log.Printf("auth otp sent email=%s", maskedEmail)
+		}
+	}()
+
 	return nil
 }
 

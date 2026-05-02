@@ -4,10 +4,20 @@ import { Flame, Play } from "lucide-react";
 import { Header } from "../../components/layout/Header";
 import { BattleCard, GridBackground, FloatingReactions } from "../../features/home";
 import AuthPage from "../Auth/AuthPage";
-import { persistAccessToken } from "../../store";
+import { persistAccessToken, getStoredAccessToken } from "../../store";
+import { getArenaStats, type ArenaStats } from "../../services/api";
+import { useNavigate } from "react-router";
 
 export default function HomePage() {
+  const navigate = useNavigate();
   const [showAuth, setShowAuth] = useState(false);
+  const [arenaStats, setArenaStats] = useState<ArenaStats | null>(null);
+
+  useEffect(() => {
+    getArenaStats()
+      .then(setArenaStats)
+      .catch(() => {/* fall through to null — shows placeholders */});
+  }, []);
 
   useEffect(() => {
     const url = new URL(window.location.href);
@@ -95,7 +105,13 @@ export default function HomePage() {
                 <motion.button
                   whileHover={{ scale: 1.05 }}
                   whileTap={{ scale: 0.95 }}
-                  onClick={() => setShowAuth(true)}
+                  onClick={() => {
+                    if (getStoredAccessToken()) {
+                      navigate("/matchmaking");
+                    } else {
+                      setShowAuth(true);
+                    }
+                  }}
                   className="group relative px-8 py-4 bg-gradient-to-r from-red-500 via-orange-500 to-red-500 rounded-xl font-bold shadow-2xl shadow-orange-500/50 hover:shadow-orange-500/70 transition-shadow"
                 >
                   <span className="flex items-center justify-center gap-2">
@@ -109,6 +125,7 @@ export default function HomePage() {
                 <motion.button
                   whileHover={{ scale: 1.05 }}
                   whileTap={{ scale: 0.95 }}
+                  onClick={() => navigate("/live")}
                   className="group relative px-8 py-4 bg-black/60 backdrop-blur-md border border-white/20 rounded-xl font-medium hover:border-white/40 transition-colors"
                 >
                   <span className="flex items-center justify-center gap-2">
@@ -127,23 +144,24 @@ export default function HomePage() {
               >
                 <div>
                   <div className="text-3xl font-bold bg-gradient-to-r from-red-500 to-orange-500 bg-clip-text text-transparent">
-                    47
+                    {arenaStats ? arenaStats.live_battles : "—"}
                   </div>
                   <div className="text-sm text-white/50">Battles happening now</div>
                 </div>
                 <div>
                   <div className="text-3xl font-bold bg-gradient-to-r from-orange-500 to-red-500 bg-clip-text text-transparent">
-                    12.8K
+                    {arenaStats ? arenaStats.online_users.toLocaleString() : "—"}
                   </div>
-                  <div className="text-sm text-white/50">Live viewers</div>
+                  <div className="text-sm text-white/50">Players online</div>
                 </div>
                 <div>
                   <div className="text-3xl font-bold bg-gradient-to-r from-purple-500 to-pink-500 bg-clip-text text-transparent">
-                    245K
+                    {arenaStats ? arenaStats.total_spectators.toLocaleString() : "—"}
                   </div>
-                  <div className="text-sm text-white/50">Total spectators</div>
+                  <div className="text-sm text-white/50">Live spectators</div>
                 </div>
               </motion.div>
+
             </motion.div>
 
             {/* Right side - Battle card */}

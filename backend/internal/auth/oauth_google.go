@@ -85,8 +85,9 @@ func BuildCookie(v string) *http.Cookie {
 		Value:    v,
 		Path:     "/auth/oauth/google",
 		HttpOnly: true,
-		Secure:   true,
+		Secure:   false, // set true in production (HTTPS only)
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   600,
 	}
 }
+

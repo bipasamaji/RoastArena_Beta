@@ -1,6 +1,9 @@
-import { Circle, Swords } from "lucide-react";
-import { Link, useLocation } from "react-router";
+import { Circle, Swords, LogOut } from "lucide-react";
+import { Link, useLocation, useNavigate } from "react-router";
+import { useState, useEffect } from "react";
 import { ROUTES } from "../../app/config";
+import { getArenaStats, logout } from "../../services/api";
+import { getStoredAccessToken, clearStoredAccessToken } from "../../store";
 
 const NAV_LINKS = [
   { label: "Home", to: ROUTES.HOME },
@@ -11,6 +14,27 @@ const NAV_LINKS = [
 
 export function Header() {
   const location = useLocation();
+  const navigate = useNavigate();
+  const [spectators, setSpectators] = useState<number>(0);
+  const isLoggedIn = Boolean(getStoredAccessToken());
+
+  useEffect(() => {
+    getArenaStats()
+      .then(stats => setSpectators(stats.total_spectators))
+      .catch(() => {});
+  }, []);
+
+  const handleLogout = async () => {
+    try {
+      await logout();
+    } catch {
+      // Ignore errors on logout
+    }
+    clearStoredAccessToken();
+    navigate(ROUTES.HOME);
+    // Force a reload to clear all react state
+    window.location.reload();
+  };
 
   return (
     <header className="fixed top-0 left-0 right-0 z-50 px-6 py-4">
@@ -28,6 +52,18 @@ export function Header() {
             const isActive = location.pathname === link.to;
             const isBattle = link.to === ROUTES.MATCHMAKING;
             if (isBattle) {
+              if (isLoggedIn) {
+                return (
+                  <button
+                    key="logout"
+                    onClick={handleLogout}
+                    className="flex items-center gap-1.5 ml-2 px-4 py-2 rounded-xl bg-white/10 hover:bg-red-500/20 text-white/70 hover:text-red-400 text-sm font-medium transition-colors border border-transparent hover:border-red-500/30"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    Logout
+                  </button>
+                );
+              }
               return (
                 <Link
                   key={link.to}
@@ -60,7 +96,7 @@ export function Header() {
           <Circle className="w-2 h-2 fill-red-500 text-red-500 animate-pulse" />
           <span className="text-sm text-red-500 font-medium">LIVE</span>
           <div className="w-px h-4 bg-red-500/30 mx-2" />
-          <span className="text-sm text-white/80">12,847 watching</span>
+          <span className="text-sm text-white/80">{spectators.toLocaleString()} watching</span>
         </div>
       </div>
     </header>
