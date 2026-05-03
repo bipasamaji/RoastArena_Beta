@@ -285,3 +285,25 @@ func (r *UserRepository) RotateSession(
 
 	return userID, nil
 }
+
+// GetElos fetches the current ELO for two users in a single query.
+// Used by the Archiver to snapshot ELOs before updating them.
+func (r *UserRepository) GetElos(ctx context.Context, id1, id2 string) (elo1, elo2 int, err error) {
+	const q = `SELECT id, elo FROM users WHERE id = ANY($1::uuid[])`
+	rows, err := r.pool.Query(ctx, q, []string{id1, id2})
+	if err != nil {
+		return 0, 0, err
+	}
+	defer rows.Close()
+
+	eloMap := make(map[string]int)
+	for rows.Next() {
+		var id string
+		var elo int
+		if err := rows.Scan(&id, &elo); err != nil {
+			return 0, 0, err
+		}
+		eloMap[id] = elo
+	}
+	return eloMap[id1], eloMap[id2], rows.Err()
+}

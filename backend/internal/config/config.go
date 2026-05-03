@@ -37,6 +37,8 @@ type Config struct {
 	SMTPUsername string
 	SMTPPassword string
 	SMTPFrom     string
+
+	GeminiAPIKey string
 }
 
 func Load() *Config {
@@ -68,6 +70,8 @@ func Load() *Config {
 		SMTPUsername: os.Getenv("SMTP_USERNAME"),
 		SMTPPassword: os.Getenv("SMTP_PASSWORD"),
 		SMTPFrom:     envOrDefault("SMTP_FROM", "no-reply@example.com"),
+
+		GeminiAPIKey: os.Getenv("GEMINI_API_KEY"),
 	}
 }
 

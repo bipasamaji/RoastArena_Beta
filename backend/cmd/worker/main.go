@@ -24,14 +24,14 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	// 1. Initialize Postgres (Phase 7 - Archiver will need this to save messages)
+	// 1. PostgreSQL
 	pool, err := postgres.NewPool(ctx, cfg.PostgresURL)
 	if err != nil {
 		log.Fatalf("postgres connection failed: %v", err)
 	}
 	defer pool.Close()
 
-	// 2. Initialize Redis
+	// 2. Redis
 	rdb, err := redis.NewRedisClient(ctx, cfg.RedisAddr, cfg.RedisPassword, 0)
 	if err != nil {
 		log.Fatalf("redis connection failed: %v", err)
@@ -39,18 +39,21 @@ func main() {
 
 	log.Println("Starting background workers...")
 
-	// 3. Start Matchmaker
+	// 3. Judge Service (Gemini)
+	judge, err := realtime.NewJudgeService(ctx)
+	if err != nil {
+		log.Fatalf("failed to create judge service: %v", err)
+	}
+	log.Println("[Judge] Gemini judge service initialized")
+
+	// 4. Matchmaker
 	mm := realtime.NewMatchmaker(rdb)
 	go mm.Run()
 
-	// 4. Start Archiver
-	archiver := realtime.NewArchiver(rdb, pool)
+	// 5. Archiver (with judge wired in)
+	archiver := realtime.NewArchiver(rdb, pool, judge)
 	go archiver.Run()
 
-	// This is the answer to your question:
-	// We block the main thread waiting for an OS interrupt signal (CTRL+C).
-	// Since there is no http.Server, this `<-ctx.Done()` keeps the application
-	// running while your goroutines execute in the background!
 	<-ctx.Done()
 	log.Println("shutting down workers...")
 }

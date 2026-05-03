@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -11,15 +12,22 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
+const eloDelta = 25 // fixed ELO change per battle
+
+// Archiver is a background worker that persists completed battles to PostgreSQL.
+// It is deliberately single-goroutine so battle archiving is serial — this
+// eliminates any possibility of concurrent ELO updates for the same user.
 type Archiver struct {
-	rdb *redis.Client
-	db  *pgxpool.Pool
+	rdb   *redis.Client
+	db    *pgxpool.Pool
+	judge *JudgeService
 }
 
-func NewArchiver(rdb *redis.Client, db *pgxpool.Pool) *Archiver {
+func NewArchiver(rdb *redis.Client, db *pgxpool.Pool, judge *JudgeService) *Archiver {
 	return &Archiver{
-		rdb: rdb,
-		db:  db,
+		rdb:   rdb,
+		db:    db,
+		judge: judge,
 	}
 }
 
@@ -28,48 +36,180 @@ func (a *Archiver) Run() {
 	pubsub := a.rdb.Subscribe(ctx, "events:battle_ended")
 	defer pubsub.Close()
 
-	fmt.Println("Archiver worker listening for ended battles ....")
+	fmt.Println("[Archiver] listening for ended battles ...")
 
 	for msg := range pubsub.Channel() {
 		battleID := msg.Payload
-		redisKey := "battle:" + battleID + ":msgs"
+		a.processBattle(ctx, battleID)
+	}
+}
 
-		messages, err := a.rdb.LRange(ctx, redisKey, 0, -1).Result()
-		if err != nil {
-			fmt.Printf("Failed to archive battle %s: %v\n", battleID, err)
-			continue
-		}						
-		
+// processBattle runs the full post-battle pipeline for one battle.
+// Order: Judge → Announce winner → Write to DB → Cleanup Redis
+func (a *Archiver) processBattle(ctx context.Context, battleID string) {
+	infoKey := "battle:" + battleID + ":info"
+	msgsKey := "battle:" + battleID + ":msgs"
+
+	// ── 1. Fetch battle metadata ───────────────────────────────────────────────
+	info, err := a.rdb.HGetAll(ctx, infoKey).Result()
+	if err != nil || len(info) == 0 {
+		fmt.Printf("[Archiver] battle info not found for %s: %v\n", battleID, err)
+		return
+	}
+
+	fighter1 := info["fighter1"]
+	fighter2 := info["fighter2"]
+	startedAtUnix, _ := strconv.ParseInt(info["started_at"], 10, 64)
+	startedAt := time.Unix(startedAtUnix, 0)
+	endedAt := time.Now()
+
+	// ── 2. Fetch and parse messages ────────────────────────────────────────────
+	rawMsgs, err := a.rdb.LRange(ctx, msgsKey, 0, -1).Result()
+	if err != nil {
+		fmt.Printf("[Archiver] failed to fetch messages for battle %s: %v\n", battleID, err)
+		return
+	}
+
+	var messages []WSMessage
+	for _, raw := range rawMsgs {
+		var m WSMessage
+		if err := json.Unmarshal([]byte(raw), &m); err == nil {
+			messages = append(messages, m)
+		}
+	}
+
+	// ── 3. Judge decides the winner ────────────────────────────────────────────
+	winnerID, err := a.judge.Decide(ctx, fighter1, fighter2, messages)
+	if err != nil {
+		fmt.Printf("[Archiver] judge error for battle %s: %v\n", battleID, err)
+		return
+	}
+	loserID := fighter2
+	if winnerID == fighter2 {
+		loserID = fighter1
+	}
+
+	// ── 4. Snapshot ELOs before updating ──────────────────────────────────────
+	elo1, elo2, err := a.getElos(ctx, fighter1, fighter2)
+	if err != nil {
+		fmt.Printf("[Archiver] failed to fetch ELOs for battle %s: %v\n", battleID, err)
+		return
+	}
+
+	winnerEloBefore, loserEloBefore := elo1, elo2
+	if winnerID == fighter2 {
+		winnerEloBefore, loserEloBefore = elo2, elo1
+	}
+	winnerEloAfter := winnerEloBefore + eloDelta
+	loserEloAfter := loserEloBefore - eloDelta
+	if loserEloAfter < 0 {
+		loserEloAfter = 0
+	}
+
+	// ── 5. Publish battle_result so Hub can broadcast to frontends ─────────────
+	resultPayload, _ := json.Marshal(map[string]interface{}{
+		"type":              "battle_result",
+		"battle_id":         battleID,
+		"winner_id":         winnerID,
+		"loser_id":          loserID,
+		"winner_elo_before": winnerEloBefore,
+		"winner_elo_after":  winnerEloAfter,
+		"loser_elo_before":  loserEloBefore,
+		"loser_elo_after":   loserEloAfter,
+		"elo_delta":         eloDelta,
+	})
+	a.rdb.Publish(ctx, "events:battle_result", resultPayload)
+
+	// Terminal log for cross-checking (as requested — no frontend yet)
+	fmt.Printf("\n[Judge Result] Battle: %s\n", battleID)
+	fmt.Printf("  ✅ Winner : %s  ELO %d → %d (+%d)\n", winnerID, winnerEloBefore, winnerEloAfter, eloDelta)
+	fmt.Printf("  ❌ Loser  : %s  ELO %d → %d (-%d)\n", loserID, loserEloBefore, loserEloAfter, eloDelta)
+	fmt.Println()
+
+	// ── 6. Insert battle record into Postgres ──────────────────────────────────
+	p1EloB, p2EloB := elo1, elo2
+	_, err = a.db.Exec(ctx, `
+		INSERT INTO battles (id, player1_id, player2_id, winner_id, p1_elo_before, p2_elo_before, elo_delta, started_at, ended_at, status)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'completed')
+		ON CONFLICT (id) DO NOTHING
+	`, battleID, fighter1, fighter2, winnerID, p1EloB, p2EloB, eloDelta, startedAt, endedAt)
+	if err != nil {
+		fmt.Printf("[Archiver] failed to insert battle %s: %v\n", battleID, err)
+		return
+	}
+
+	// ── 7. Bulk insert battle messages ─────────────────────────────────────────
+	if len(messages) > 0 {
 		var rows [][]any
-
-		for _, chatJSON := range messages{
-			wsMsg := WSMessage{}
-			err := json.Unmarshal([]byte(chatJSON), &wsMsg)
-			if err != nil{
-				continue
-			}
-
+		for _, m := range messages {
 			rows = append(rows, []any{
 				battleID,
-				wsMsg.SenderID,
-				wsMsg.Payload,
-				time.UnixMilli(wsMsg.Timestamp),
+				m.SenderID,
+				m.Payload,
+				time.UnixMilli(m.Timestamp),
 			})
 		}
-		if len(rows)>0 {
-			_, err = a.db.CopyFrom(
-						ctx,
-						pgx.Identifier{"battle_messages"},
-						[]string{"battle_id", "sender_id", "content", "sent_at"},
-						pgx.CopyFromRows(rows),
-			)
-		}
+		_, err = a.db.CopyFrom(
+			ctx,
+			pgx.Identifier{"battle_messages"},
+			[]string{"battle_id", "sender_id", "content", "sent_at"},
+			pgx.CopyFromRows(rows),
+		)
 		if err != nil {
-			fmt.Printf("Bulk insert failed for battle %s: %v\n", battleID, err)
+			fmt.Printf("[Archiver] bulk insert failed for battle %s: %v\n", battleID, err)
+			// Non-fatal: battle record and ELO updates should still proceed
 		} else {
-			fmt.Printf("Successfully archived %d messages for battle %s\n", len(rows), battleID)
-			a.rdb.Del(ctx, redisKey)
+			fmt.Printf("[Archiver] archived %d messages for battle %s\n", len(messages), battleID)
 		}
-		
 	}
+
+	// ── 8. Update winner stats ─────────────────────────────────────────────────
+	_, err = a.db.Exec(ctx, `
+		UPDATE users
+		SET elo = elo + $1, wins = wins + 1, total_battles = total_battles + 1, win_streak = win_streak + 1
+		WHERE id = $2
+	`, eloDelta, winnerID)
+	if err != nil {
+		fmt.Printf("[Archiver] failed to update winner %s: %v\n", winnerID, err)
+	}
+
+	// ── 9. Update loser stats ──────────────────────────────────────────────────
+	_, err = a.db.Exec(ctx, `
+		UPDATE users
+		SET elo = GREATEST(elo - $1, 0), losses = losses + 1, total_battles = total_battles + 1, win_streak = 0
+		WHERE id = $2
+	`, eloDelta, loserID)
+	if err != nil {
+		fmt.Printf("[Archiver] failed to update loser %s: %v\n", loserID, err)
+	}
+
+	// ── 10. Insert ELO event audit log ─────────────────────────────────────────
+	a.db.Exec(ctx, `
+		INSERT INTO elo_events (user_id, delta, reason, battle_id)
+		VALUES ($1, $2, 'win', $3), ($4, $5, 'loss', $6)
+	`, winnerID, eloDelta, battleID, loserID, -eloDelta, battleID)
+
+	// ── 11. Cleanup Redis ──────────────────────────────────────────────────────
+	a.rdb.Del(ctx, infoKey, msgsKey)
+	fmt.Printf("[Archiver] battle %s fully processed and cleaned up\n", battleID)
+}
+
+// getElos fetches the current ELO for both fighters in one query.
+func (a *Archiver) getElos(ctx context.Context, f1, f2 string) (int, int, error) {
+	rows, err := a.db.Query(ctx, `SELECT id::text, elo FROM users WHERE id = ANY($1::uuid[])`, []string{f1, f2})
+	if err != nil {
+		return 0, 0, err
+	}
+	defer rows.Close()
+
+	m := make(map[string]int)
+	for rows.Next() {
+		var id string
+		var elo int
+		if err := rows.Scan(&id, &elo); err != nil {
+			return 0, 0, err
+		}
+		m[id] = elo
+	}
+	return m[f1], m[f2], rows.Err()
 }

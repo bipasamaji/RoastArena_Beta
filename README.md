@@ -182,3 +182,19 @@ Background job processors handling:
 
 
 # start the work with the bots and juding llms 
+# NOTE
+
+## KEYS in production is dangerous. user/handler.go uses rdb.Keys(ctx, "battle:*:info"). This blocks Redis for every GET /api/battles/live call. Out of scope for this PR, but flagged for a follow-up
+
+
+# BUGS/NEXTSTEP
+- Websocket connection opening from the very start, causing resources - harshit
+- auth problem, not able to upgrade to ws once reopened the app, might be taking the dead token for auth - harshit
+- Create back buttons on all critical pages and back press should take the user to the previous battle screen that has ended - Harshit
+- previous chat data is not retaining - Rajdev
+- KEYS in production is dangerous. user/handler.go uses rdb.Keys(ctx, "battle:*:info"). This blocks Redis for every GET / api/battles/live call. Out of scope for this PR, but flagged for a follow-up. - Rajdev
+- Addition of the bots to cope up with the cold start - Rajdev
+- No screen to show the winner at the end of the battle - yuvraj
+- No user dashboard to show its data - yuvraj
+- Users Name to show in the chat room and not the uuid - yuvraj
+

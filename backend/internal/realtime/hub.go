@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	BattleDuration     = 5 * time.Minute
+	BattleDuration     = 1 * time.Minute
 	BattleTickInterval = 30 * time.Second
 	ReconnectWindow    = 1 * time.Minute
 )
@@ -101,7 +101,7 @@ func NewHub(validator TokenValidator, rdb *redis.Client) *Hub {
 
 func (h *Hub) ListenToRedisPubSub() {
 	ctx := context.Background()
-	pubsub := h.rdb.PSubscribe(ctx, "events:matchmaking", "battle:msg:*")
+	pubsub := h.rdb.PSubscribe(ctx, "events:matchmaking", "battle:msg:*", "events:battle_result")
 	defer pubsub.Close()
 
 	for msg := range pubsub.Channel() {
@@ -385,6 +385,28 @@ func (h *Hub) Run() {
 					continue
 				}
 				h.broadcastToBattle(tick.BattleID, payloadBytes, nil)
+
+			case "battle_result":
+				// Archiver has decided the winner — log it and broadcast to all
+				// participants so the frontend can display the result.
+				var result struct {
+					Type             string `json:"type"`
+					BattleID         string `json:"battle_id"`
+					WinnerID         string `json:"winner_id"`
+					LoserID          string `json:"loser_id"`
+					WinnerEloBefore  int    `json:"winner_elo_before"`
+					WinnerEloAfter   int    `json:"winner_elo_after"`
+					LoserEloBefore   int    `json:"loser_elo_before"`
+					LoserEloAfter    int    `json:"loser_elo_after"`
+					EloDelta         int    `json:"elo_delta"`
+				}
+				if err := json.Unmarshal(payloadBytes, &result); err != nil {
+					continue
+				}
+				// Log for terminal cross-checking (frontend display is a future task)
+				fmt.Printf("[Hub] Broadcasting battle_result for battle %s: winner=%s loser=%s\n",
+					result.BattleID, result.WinnerID, result.LoserID)
+				h.broadcastToBattle(result.BattleID, payloadBytes, nil)
 			}
 		}
 	}
@@ -459,7 +481,7 @@ func (h *Hub) endBattle(battleID string, reason string) {
 
 	// Clean Redis state
 	ctx := context.Background()
-	h.rdb.Del(ctx, "battle:"+battleID+":info")
+	// h.rdb.Del(ctx, "battle:"+battleID+":info") // Archiver will delete this after fetching it
 	h.rdb.Del(ctx, "battle:"+battleID+":spectators")
 
 	// Clean in-memory fighters — update userBattles
