@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useNavigate } from "react-router";
-import { ThumbsUp, ThumbsDown, Send, Smile, Clock, Wifi, WifiOff } from "lucide-react";
+import { ThumbsUp, ThumbsDown, Send, Smile, Clock, WifiOff } from "lucide-react";
 import { useWS, type WSMessage } from "../../../app/WSContext";
 import { getStoredAccessToken } from "../../../store";
 import { ROUTES } from "../../../app/config";
@@ -317,6 +317,30 @@ export function ChatRoom({ battleId, isSpectator = false }: ChatRoomProps) {
       if (msg.battle_id && msg.battle_id !== battleId) return;
 
       switch (msg.type) {
+        case "chat_history": {
+          if (!msg.messages) return;
+          const historyMessages = msg.messages.map((m: WSMessage) => {
+            const payload = m.payload as { content?: string; username?: string } | undefined;
+            const content = payload?.content ?? String(m.payload ?? "");
+            const senderId = m.sender_id ?? "unknown";
+            // If we are a spectator, everyone is "opponent". If we are a fighter, our own messages are "self".
+            const isSelf = senderId === myId;
+            return {
+              id: uid(),
+              type: isSpectator ? "opponent" : (isSelf ? "self" : "opponent"),
+              username: payload?.username ?? senderId.slice(0, 8),
+              avatar: "🔥",
+              content,
+              timestamp: now(),
+              reactions: [{ emoji: "🔥", count: 0 }, { emoji: "😂", count: 0 }],
+              votes: { up: 0, down: 0 },
+            };
+          });
+          // Replace existing messages with history, or merge them? Usually replacing is fine since this arrives quickly on join
+          setMessages(historyMessages as Message[]);
+          break;
+        }
+
         case "chat": {
           // Dedup: skip messages we sent (we already added them optimistically)
           if (msg.sender_id === myId) return;

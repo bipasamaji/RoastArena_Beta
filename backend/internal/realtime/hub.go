@@ -145,6 +145,26 @@ func (h *Hub) Run() {
 					BattleID: pendingBattle,
 				})
 				h.broadcastToBattle(pendingBattle, reconnMsg, nil)
+				ctx := context.Background()
+				redisKey := "battle:" + pendingBattle + ":msgs"
+				messages, err := h.rdb.LRange(ctx, redisKey, 0, -1).Result()
+				if err == nil && len(messages) > 0 {
+					// Parse messages and construct a history payload
+					var history []json.RawMessage
+					for _, m := range messages {
+						history = append(history, json.RawMessage(m))
+					}
+					
+					historyMsg, _ := json.Marshal(map[string]interface{}{
+						"type":      "chat_history",
+						"battle_id": pendingBattle,
+						"messages":  history,
+					})
+					
+					
+					safeWrite(client.send, historyMsg)
+				}
+				
 			}
 
 		// ── Unregister ────────────────────────────────────────────────────────
@@ -251,6 +271,27 @@ func (h *Hub) Run() {
 				}
 				h.spectators[battleID][msg.client] = true
 				h.rdb.SAdd(context.Background(), "battle:"+battleID+":spectators", msg.client.id)
+
+				// fetching the previous messages for the newly joined spectators
+
+				ctx := context.Background()
+				redisKey := "battle:" + battleID + ":msgs"
+				messages, err := h.rdb.LRange(ctx, redisKey, 0, -1).Result()
+				
+				if err == nil && len(messages)>0 {
+					var history []json.RawMessage
+					for _, m := range messages {
+						history = append(history, json.RawMessage(m))
+					}
+
+					historyMsg, _ := json.Marshal(map[string]interface{}{
+						"type": "chat_history",
+						"battle_id": battleID, 
+						"messages": history,
+					})
+
+					safeWrite(msg.client.send, historyMsg)
+				}
 
 			case "chat":
 				battleID := msg.message.BattleID

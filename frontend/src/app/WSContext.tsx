@@ -42,7 +42,8 @@ export type WSMessageType =
   | "battle_timeout"
   | "battle_tick"
   | "opponent_disconnected"
-  | "opponent_reconnected";
+  | "opponent_reconnected"
+  | "chat_history";
 
 export interface WSMessage {
   type: WSMessageType | string;
@@ -52,6 +53,7 @@ export interface WSMessage {
   ts?: number;
   remaining?: number;          // battle_tick
   reconnect_deadline?: number; // opponent_disconnected (unix ms)
+  messages?: WSMessage[];      // chat_history
 }
 
 type MessageHandler = (msg: WSMessage) => void;
