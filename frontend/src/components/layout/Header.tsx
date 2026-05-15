@@ -1,4 +1,4 @@
-import { Circle, Swords, LogOut } from "lucide-react";
+import { Circle, Swords, LogOut, User } from "lucide-react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { useState, useEffect } from "react";
 import { ROUTES } from "../../app/config";
@@ -91,12 +91,26 @@ export function Header() {
           })}
         </nav>
 
-        {/* Live Status */}
-        <div className="flex items-center gap-2 bg-black/40 backdrop-blur-md border border-red-500/30 rounded-full px-4 py-2">
-          <Circle className="w-2 h-2 fill-red-500 text-red-500 animate-pulse" />
-          <span className="text-sm text-red-500 font-medium">LIVE</span>
-          <div className="w-px h-4 bg-red-500/30 mx-2" />
-          <span className="text-sm text-white/80">{spectators.toLocaleString()} watching</span>
+        {/* Right Corner Area */}
+        <div className="flex items-center gap-4">
+          {/* Live Status */}
+          <div className="flex items-center gap-2 bg-black/40 backdrop-blur-md border border-red-500/30 rounded-full px-4 py-2">
+            <Circle className="w-2 h-2 fill-red-500 text-red-500 animate-pulse" />
+            <span className="text-sm text-red-500 font-medium">LIVE</span>
+            <div className="w-px h-4 bg-red-500/30 mx-2" />
+            <span className="text-sm text-white/80">{spectators.toLocaleString()} watching</span>
+          </div>
+
+          {/* Profile Icon added here */}
+          {isLoggedIn && (
+            <Link 
+              to="/dashboard" 
+              className="flex items-center justify-center w-10 h-10 rounded-full bg-gradient-to-br from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 border border-blue-400/30 shadow-lg transition-transform hover:scale-105 active:scale-95"
+              title="Profile"
+            >
+              <User strokeWidth={2.5} className="w-5 h-5 text-white" />
+            </Link>
+          )}
         </div>
       </div>
     </header>

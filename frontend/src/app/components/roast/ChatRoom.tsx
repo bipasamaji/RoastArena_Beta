@@ -4,6 +4,7 @@ import { ThumbsUp, ThumbsDown, Send, Smile, Clock, WifiOff } from "lucide-react"
 import { useWS, type WSMessage } from "../../../app/WSContext";
 import { getStoredAccessToken } from "../../../store";
 import { ROUTES } from "../../../app/config";
+import { getMe, getLiveBattles } from "../../../services/api";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 type MsgType = "opponent" | "user" | "spectator";
@@ -261,6 +262,9 @@ export function ChatRoom({ battleId, isSpectator = false }: ChatRoomProps) {
   const navigate = useNavigate();
   const { send, subscribe } = useWS();
 
+  const [myAlias, setMyAlias] = useState<string>("You");
+  const [opponentAlias, setOpponentAlias] = useState<string>("Opponent");
+
   const [messages, setMessages] = useState<Message[]>([]);
   const [typing] = useState<{ name: string; side: "left" | "right" }[]>([]);
   const [remainingTime, setRemainingTime] = useState(BATTLE_DURATION);
@@ -389,16 +393,26 @@ export function ChatRoom({ battleId, isSpectator = false }: ChatRoomProps) {
   }, [subscribe, battleId, myId, isSpectator]);
 
   const handleSend = useCallback((text: string) => {
+    if (isSpectator || battleOver || opponentDisconnected) return;
+
     // Optimistic local add
     setMessages(prev => [...prev, {
-      id: uid(), type: "user", username: "You", avatar: "⚡", content: text,
+      id: uid(), type: "user", username: myAlias, avatar: "⚡", content: text,
       timestamp: now(),
       reactions: [{ emoji: "🔥", count: 0 }, { emoji: "😂", count: 0 }],
       votes: { up: 0, down: 0 },
     }]);
-    // Send via the shared WS — server will inject sender_id
-    send({ type: "chat", battle_id: battleId, payload: { content: text } });
-  }, [send, battleId]);
+
+    // Send via the shared WS with the opponent username embedded in the internal PAYLOAD object
+    send({ 
+      type: "chat", 
+      battle_id: battleId, 
+      payload: { 
+          content: text, 
+          username: myAlias 
+      } 
+    });
+  }, [send, battleId, isSpectator, battleOver, opponentDisconnected, myAlias]);
 
   const timerPercent = (remainingTime / BATTLE_DURATION) * 100;
   const timerColor = remainingTime > 120 ? "#22c55e" : remainingTime > 60 ? "#f59e0b" : "#ef4444";
