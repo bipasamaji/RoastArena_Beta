@@ -1,7 +1,12 @@
 /// <reference types="vite/client" />
 // API service layer
 
-import { clearStoredAccessToken, getStoredAccessToken } from "../store";
+import {
+  clearStoredAccessToken,
+  getStoredAccessToken,
+  isAccessTokenExpired,
+  persistAccessToken,
+} from "../store";
 
 export const API_BASE_URL = import.meta.env.VITE_API_URL ?? "http://localhost:8080";
 export const WS_BASE_URL  = import.meta.env.VITE_WS_URL  ?? "ws://localhost:8081";
@@ -20,8 +25,43 @@ async function getErrorMessage(res: Response): Promise<string> {
   return `API error: ${res.status}`;
 }
 
-export async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const token = getStoredAccessToken();
+async function refreshAccessTokenRaw(): Promise<string | null> {
+  try {
+    const res = await fetch(`${API_BASE_URL}/auth/refresh`, {
+      method: "POST",
+      credentials: "include",
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { access_token?: string };
+    return data.access_token ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function ensureAccessToken(allowRefresh = true): Promise<string | null> {
+  const stored = getStoredAccessToken();
+  if (stored && !isAccessTokenExpired(stored)) {
+    return stored;
+  }
+  if (!allowRefresh) {
+    return stored ?? null;
+  }
+  const refreshed = await refreshAccessTokenRaw();
+  if (refreshed) {
+    persistAccessToken(refreshed);
+    return refreshed;
+  }
+  clearStoredAccessToken();
+  return null;
+}
+
+export async function apiFetch<T>(
+  path: string,
+  options: RequestInit = {},
+  allowRefresh = true,
+): Promise<T> {
+  const token = await ensureAccessToken(allowRefresh);
   const headers = new Headers(options.headers ?? {});
 
   const isFormData = typeof FormData !== "undefined" && options.body instanceof FormData;
@@ -41,7 +81,12 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
   });
 
   if (!res.ok) {
-    if (res.status === 401) {
+    if (res.status === 401 && allowRefresh) {
+      const refreshed = await refreshAccessTokenRaw();
+      if (refreshed) {
+        persistAccessToken(refreshed);
+        return apiFetch<T>(path, options, false);
+      }
       clearStoredAccessToken();
     }
     throw new Error(await getErrorMessage(res));
@@ -81,7 +126,7 @@ export function refreshAccessToken() {
   return apiFetch<{ access_token: string }>("/auth/refresh", {
     method: "POST",
     credentials: "include",
-  });
+  }, false);
 }
 
 export function logout() {

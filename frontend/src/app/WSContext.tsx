@@ -22,8 +22,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { WS_BASE_URL } from "../services/api";
-import { getStoredAccessToken } from "../store";
+import { WS_BASE_URL, ensureAccessToken } from "../services/api";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -67,6 +66,8 @@ interface WSContextValue {
   subscribe: (handler: MessageHandler) => () => void;
   /** Force a reconnect (e.g. after login / token refresh). */
   reconnect: () => void;
+  connect: () => void;
+  disconnect: (reason?: string) => void;
 }
 
 // ─── Context ──────────────────────────────────────────────────────────────────
@@ -94,14 +95,15 @@ export function WSProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const connect = useCallback(() => {
-    const token = getStoredAccessToken();
-    if (!token) return;
-    if (wsRef.current?.readyState === WebSocket.OPEN ||
-        wsRef.current?.readyState === WebSocket.CONNECTING) return;
+    void (async () => {
+      const token = await ensureAccessToken();
+      if (!token) return;
+      if (wsRef.current?.readyState === WebSocket.OPEN ||
+          wsRef.current?.readyState === WebSocket.CONNECTING) return;
 
-    const url = `${WS_BASE_URL}/ws?token=${encodeURIComponent(token)}`;
-    const ws = new WebSocket(url);
-    wsRef.current = ws;
+      const url = `${WS_BASE_URL}/ws?token=${encodeURIComponent(token)}`;
+      const ws = new WebSocket(url);
+      wsRef.current = ws;
 
     ws.onopen = () => {
       setIsConnected(true);
@@ -132,29 +134,17 @@ export function WSProvider({ children }: { children: ReactNode }) {
     ws.onerror = () => {
       // onclose will fire after onerror — reconnect is handled there
     };
+    })();
   }, [broadcast]);
 
-  // Connect once when the provider mounts (i.e., app start)
+  // Cleanup only; connection is started manually by consumers.
   useEffect(() => {
-    connect();
     return () => {
       if (reconnectTimer.current) clearTimeout(reconnectTimer.current);
       wsRef.current?.close(1000, "app unmount");
       wsRef.current = null;
     };
-  }, [connect]);
-
-  // Detect token appearing after login (e.g. user logs in via the auth modal).
-  // Poll every 2s — lightweight since it just reads localStorage.
-  useEffect(() => {
-    const interval = setInterval(() => {
-      const token = getStoredAccessToken();
-      if (token && !wsRef.current) {
-        connect();
-      }
-    }, 2000);
-    return () => clearInterval(interval);
-  }, [connect]);
+  }, []);
 
   const send = useCallback((msg: WSMessage) => {
     if (wsRef.current?.readyState === WebSocket.OPEN) {
@@ -178,8 +168,18 @@ export function WSProvider({ children }: { children: ReactNode }) {
     connect();
   }, [connect]);
 
+  const disconnect = useCallback((reason = "manual disconnect") => {
+    if (reconnectTimer.current) {
+      clearTimeout(reconnectTimer.current);
+      reconnectTimer.current = null;
+    }
+    wsRef.current?.close(1000, reason);
+    wsRef.current = null;
+    setIsConnected(false);
+  }, []);
+
   return (
-    <WSContext.Provider value={{ send, isConnected, subscribe, reconnect }}>
+    <WSContext.Provider value={{ send, isConnected, subscribe, reconnect, connect, disconnect }}>
       {children}
     </WSContext.Provider>
   );
@@ -206,3 +206,4 @@ export function useWS(): WSContextValue {
   }
   return ctx;
 }
+

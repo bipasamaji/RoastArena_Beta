@@ -36,7 +36,11 @@ export function MatchmakingScreen({ onCancel, onMatchFound }: Props) {
   const [flashVisible, setFlashVisible] = useState(false);
   const [battleId, setBattleId] = useState<string>("");
 
-  const { send, isConnected, subscribe } = useWS();
+  const { send, isConnected, subscribe, reconnect, disconnect } = useWS();
+
+  useEffect(() => {
+    reconnect();
+  }, [reconnect]);
 
   // Track whether we've sent find_match for this mount so we never double-send.
   const hasQueuedRef = useRef(false);
@@ -70,8 +74,9 @@ export function MatchmakingScreen({ onCancel, onMatchFound }: Props) {
       if (hasQueuedRef.current) {
         send({ type: "cancel_queue" });
       }
+      disconnect();
     };
-  }, [send]);
+  }, [send, disconnect]);
 
   const handleCancel = useCallback(() => {
     // cancel_queue is sent by the unmount cleanup above when the screen unmounts.
