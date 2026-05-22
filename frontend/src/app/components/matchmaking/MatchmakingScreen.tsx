@@ -36,7 +36,7 @@ export function MatchmakingScreen({ onCancel, onMatchFound }: Props) {
   const [flashVisible, setFlashVisible] = useState(false);
   const [battleId, setBattleId] = useState<string>("");
 
-  const { send, isConnected, subscribe, reconnect, disconnect } = useWS();
+  const { send, isConnected, subscribe, reconnect } = useWS();
 
   useEffect(() => {
     reconnect();
@@ -74,9 +74,8 @@ export function MatchmakingScreen({ onCancel, onMatchFound }: Props) {
       if (hasQueuedRef.current) {
         send({ type: "cancel_queue" });
       }
-      disconnect();
     };
-  }, [send, disconnect]);
+  }, [send]);
 
   const handleCancel = useCallback(() => {
     // cancel_queue is sent by the unmount cleanup above when the screen unmounts.

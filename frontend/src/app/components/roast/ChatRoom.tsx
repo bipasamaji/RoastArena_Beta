@@ -260,7 +260,7 @@ function InputBar({ onSend, disabled }: { onSend: (text: string) => void; disabl
 export function ChatRoom({ battleId, isSpectator = false }: ChatRoomProps) {
   const myId = getMyUserId();
   const navigate = useNavigate();
-  const { send, subscribe } = useWS();
+  const { send, subscribe, connect, disconnect } = useWS();
 
   const [myAlias, setMyAlias] = useState<string>("You");
   const [opponentAlias, setOpponentAlias] = useState<string>("Opponent");
@@ -275,6 +275,13 @@ export function ChatRoom({ battleId, isSpectator = false }: ChatRoomProps) {
   const [reconnectCountdown, setReconnectCountdown] = useState(0);
   const bottomRef = useRef<HTMLDivElement>(null);
   const localTickRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  useEffect(() => {
+    connect();
+    return () => {
+      disconnect("chat unmount");
+    };
+  }, [connect, disconnect]);
 
   // Auto-scroll to bottom on new messages
   useEffect(() => {
@@ -331,7 +338,7 @@ export function ChatRoom({ battleId, isSpectator = false }: ChatRoomProps) {
             const isSelf = senderId === myId;
             return {
               id: uid(),
-              type: isSpectator ? "opponent" : (isSelf ? "self" : "opponent"),
+              type: isSpectator ? "opponent" : (isSelf ? "user" : "opponent"),
               username: payload?.username ?? senderId.slice(0, 8),
               avatar: "🔥",
               content,
