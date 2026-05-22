@@ -1,7 +1,6 @@
 package user
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -198,7 +197,7 @@ func (h *Handler) liveBattles(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
 	// Active battles are stored as hash keys "battle:<id>:info" in Redis.
-	keys, err := h.rdb.Keys(ctx, "battle:*:info").Result()
+	battleIDs, err := h.rdb.SMembers(ctx, "battles:active").Result()
 	if err != nil {
 		writeJSON(w, map[string]any{"battles": []any{}})
 		return
@@ -212,14 +211,15 @@ func (h *Handler) liveBattles(w http.ResponseWriter, r *http.Request) {
 		Spectators int64 `json:"spectators"`
 	}
 
-	battles := make([]liveBattle, 0, len(keys))
-	for _, key := range keys {
-		fields, err := h.rdb.HGetAll(ctx, key).Result()
+	battles := make([]liveBattle, 0, len(battleIDs))
+	for _, battleID := range battleIDs {
+		infoKey := "battle:" + battleID + ":info"
+		fields, err := h.rdb.HGetAll(ctx, infoKey).Result()
 		if err != nil {
 			continue
 		}
 		// Parse spectator count from separate key
-		battleID := extractBattleID(key)
+		// battleID := extractBattleID(key)
 		specCount, _ := h.rdb.SCard(ctx, "battle:"+battleID+":spectators").Result()
 
 		battles = append(battles, liveBattle{
@@ -240,19 +240,18 @@ func (h *Handler) stats(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	ctx := context.Background()
+	ctx := r.Context()
 
 	// Count connected WebSocket clients via Redis key set by the hub
 	onlineCount, _ := h.rdb.SCard(ctx, "online:users").Result()
 
 	// Count active battles
-	keys, _ := h.rdb.Keys(ctx, "battle:*:info").Result()
-	liveBattleCount := len(keys)
+	battleIDs, _ := h.rdb.SMembers(ctx, "battles:active").Result()
+	liveBattleCount := len(battleIDs)
 
 	// Count total spectators across all battles
 	var totalSpectators int64
-	for _, key := range keys {
-		battleID := extractBattleID(key)
+	for _, battleID := range battleIDs {
 		n, _ := h.rdb.SCard(ctx, "battle:"+battleID+":spectators").Result()
 		totalSpectators += n
 	}
@@ -264,12 +263,3 @@ func (h *Handler) stats(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// extractBattleID parses "battle:<id>:info" → "<id>"
-func extractBattleID(key string) string {
-	// key format: battle:<uuid>:info
-	parts := strings.Split(key, ":")
-	if len(parts) >= 3 {
-		return strings.Join(parts[1:len(parts)-1], ":")
-	}
-	return key
-}

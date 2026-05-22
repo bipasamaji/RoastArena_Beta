@@ -362,6 +362,7 @@ func (h *Hub) Run() {
 					"fighter2", payload.Fighter2,
 					"started_at", fmt.Sprintf("%d", startedAt.Unix()),
 				)
+				h.rdb.SAdd(context.Background(), "battles:active", payload.BattleID)
 				h.rdb.Expire(context.Background(), infoKey, 24*time.Hour)
 
 				// Register fighters in the in-memory room
@@ -519,6 +520,8 @@ func (h *Hub) endBattle(battleID string, reason string) {
 
 	// Publish for the archiver
 	h.rdb.Publish(context.Background(), "events:battle_ended", battleID)
+	// remove from the set
+	h.rdb.SRem(context.Background(), "battles:active", battleID)
 
 	// Clean Redis state
 	ctx := context.Background()
