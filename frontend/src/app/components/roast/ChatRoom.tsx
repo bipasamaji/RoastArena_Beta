@@ -260,7 +260,7 @@ function InputBar({ onSend, disabled }: { onSend: (text: string) => void; disabl
 export function ChatRoom({ battleId, isSpectator = false }: ChatRoomProps) {
   const myId = getMyUserId();
   const navigate = useNavigate();
-  const { send, subscribe, connect, disconnect } = useWS();
+  const { send, subscribe, connect, disconnect, isConnected } = useWS();
 
   const [myAlias, setMyAlias] = useState<string>("You");
   const [opponentAlias, setOpponentAlias] = useState<string>("Opponent");
@@ -290,10 +290,10 @@ export function ChatRoom({ battleId, isSpectator = false }: ChatRoomProps) {
 
   // Join battle as spectator if needed
   useEffect(() => {
-    if (isSpectator && battleId) {
+    if (isConnected && isSpectator && battleId) {
       send({ type: "spectate", battle_id: battleId });
     }
-  }, [isSpectator, battleId, send]);
+  }, [isConnected, isSpectator, battleId, send]);
 
   // Local smooth countdown (runs between server ticks)
   useEffect(() => {
