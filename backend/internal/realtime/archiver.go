@@ -126,9 +126,19 @@ func (a *Archiver) processBattle(ctx context.Context, battleID string) {
 	fmt.Printf("  ❌ Loser  : %s  ELO %d → %d (-%d)\n", loserID, loserEloBefore, loserEloAfter, eloDelta)
 	fmt.Println()
 
-	// ── 6. Insert battle record into Postgres ──────────────────────────────────
+	// ── 6–9. Atomically write battle result to Postgres ──────────────────────
+	// All four writes (battle record, winner stats, loser stats, ELO audit)
+	// are wrapped in a single transaction. A crash between any of them would
+	// previously leave inconsistent ELO/stat state with no way to reconcile.
 	p1EloB, p2EloB := elo1, elo2
-	_, err = a.db.Exec(ctx, `
+	tx, err := a.db.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		fmt.Printf("[Archiver] failed to begin tx for battle %s: %v\n", battleID, err)
+		return
+	}
+	defer tx.Rollback(ctx) // no-op after a successful Commit
+
+	_, err = tx.Exec(ctx, `
 		INSERT INTO battles (id, player1_id, player2_id, winner_id, p1_elo_before, p2_elo_before, elo_delta, started_at, ended_at, status)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'completed')
 		ON CONFLICT (id) DO NOTHING
@@ -138,11 +148,46 @@ func (a *Archiver) processBattle(ctx context.Context, battleID string) {
 		return
 	}
 
-	// ── 7. Bulk insert battle messages ─────────────────────────────────────────
+	_, err = tx.Exec(ctx, `
+		UPDATE users
+		SET elo = elo + $1, wins = wins + 1, total_battles = total_battles + 1, win_streak = win_streak + 1
+		WHERE id = $2
+	`, eloDelta, winnerID)
+	if err != nil {
+		fmt.Printf("[Archiver] failed to update winner %s: %v\n", winnerID, err)
+		return
+	}
+
+	_, err = tx.Exec(ctx, `
+		UPDATE users
+		SET elo = GREATEST(elo - $1, 0), losses = losses + 1, total_battles = total_battles + 1, win_streak = 0
+		WHERE id = $2
+	`, eloDelta, loserID)
+	if err != nil {
+		fmt.Printf("[Archiver] failed to update loser %s: %v\n", loserID, err)
+		return
+	}
+
+	_, err = tx.Exec(ctx, `
+		INSERT INTO elo_events (user_id, delta, reason, battle_id)
+		VALUES ($1, $2, 'win', $3), ($4, $5, 'loss', $6)
+	`, winnerID, eloDelta, battleID, loserID, -eloDelta, battleID)
+	if err != nil {
+		fmt.Printf("[Archiver] failed to insert elo_events for battle %s: %v\n", battleID, err)
+		return
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		fmt.Printf("[Archiver] tx commit failed for battle %s: %v\n", battleID, err)
+		return
+	}
+	fmt.Printf("[Archiver] battle record + ELO committed atomically for battle %s\n", battleID)
+
+	// ── 10. Bulk insert messages (outside tx — non-fatal audit trail) ──────────
 	if len(messages) > 0 {
-		var rows [][]any
+		var msgRows [][]any
 		for _, m := range messages {
-			rows = append(rows, []any{
+			msgRows = append(msgRows, []any{
 				battleID,
 				m.SenderID,
 				m.Payload,
@@ -153,45 +198,19 @@ func (a *Archiver) processBattle(ctx context.Context, battleID string) {
 			ctx,
 			pgx.Identifier{"battle_messages"},
 			[]string{"battle_id", "sender_id", "content", "sent_at"},
-			pgx.CopyFromRows(rows),
+			pgx.CopyFromRows(msgRows),
 		)
 		if err != nil {
-			fmt.Printf("[Archiver] bulk insert failed for battle %s: %v\n", battleID, err)
-			// Non-fatal: battle record and ELO updates should still proceed
+			fmt.Printf("[Archiver] bulk message insert failed for battle %s: %v\n", battleID, err)
 		} else {
 			fmt.Printf("[Archiver] archived %d messages for battle %s\n", len(messages), battleID)
 		}
 	}
 
-	// ── 8. Update winner stats ─────────────────────────────────────────────────
-	_, err = a.db.Exec(ctx, `
-		UPDATE users
-		SET elo = elo + $1, wins = wins + 1, total_battles = total_battles + 1, win_streak = win_streak + 1
-		WHERE id = $2
-	`, eloDelta, winnerID)
-	if err != nil {
-		fmt.Printf("[Archiver] failed to update winner %s: %v\n", winnerID, err)
-	}
-
-	// ── 9. Update loser stats ──────────────────────────────────────────────────
-	_, err = a.db.Exec(ctx, `
-		UPDATE users
-		SET elo = GREATEST(elo - $1, 0), losses = losses + 1, total_battles = total_battles + 1, win_streak = 0
-		WHERE id = $2
-	`, eloDelta, loserID)
-	if err != nil {
-		fmt.Printf("[Archiver] failed to update loser %s: %v\n", loserID, err)
-	}
-
-	// ── 10. Insert ELO event audit log ─────────────────────────────────────────
-	a.db.Exec(ctx, `
-		INSERT INTO elo_events (user_id, delta, reason, battle_id)
-		VALUES ($1, $2, 'win', $3), ($4, $5, 'loss', $6)
-	`, winnerID, eloDelta, battleID, loserID, -eloDelta, battleID)
-
 	// ── 11. Cleanup Redis ──────────────────────────────────────────────────────
 	a.rdb.Del(ctx, infoKey, msgsKey)
 	fmt.Printf("[Archiver] battle %s fully processed and cleaned up\n", battleID)
+
 }
 
 // getElos fetches the current ELO for both fighters in one query.

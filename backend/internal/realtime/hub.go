@@ -172,10 +172,12 @@ func (h *Hub) Run() {
 			if _, ok := h.clients[client.id]; !ok {
 				break
 			}
-			close(client.send)
+			client.closeSend()
 			delete(h.clients, client.id)
 			h.rdb.SRem(context.Background(), "online:users", client.id)
-			h.rdb.ZRem(context.Background(), "queue:active", client.id)
+			// Clean up queue membership (new queue schema)
+			h.rdb.SRem(context.Background(), "queue:waiting", client.id)
+			h.rdb.Del(context.Background(), "queue:user:"+client.id)
 
 			// Remove from spectators (silent)
 			for battleID, sMap := range h.spectators {
@@ -243,24 +245,27 @@ func (h *Hub) Run() {
 					continue
 				}
 
-				// Guard 2: Already in queue? (ZScore returns err if member doesn't exist)
-				if _, err := h.rdb.ZScore(ctx, "queue:active", msg.client.id).Result(); err == nil {
+				// Guard: already in queue?
+				if h.rdb.SIsMember(ctx, "queue:waiting", msg.client.id).Val() {
 					resp, _ := json.Marshal(WSMessage{Type: "already_queued"})
 					safeWrite(msg.client.send, resp)
 					continue
 				}
 
-				err := h.rdb.ZAdd(ctx, "queue:active", redis.Z{
-					Score:  1000, // ELO — hardcoded for MVP
-					Member: msg.client.id,
-				}).Err()
+				// Add to queue: set membership + metadata hash.
+				// The matchmaker worker (which has Postgres) fetches ELOs from DB.
+				pipe := h.rdb.Pipeline()
+				pipe.SAdd(ctx, "queue:waiting", msg.client.id)
+				pipe.HSet(ctx, "queue:user:"+msg.client.id, "joined_at", time.Now().Unix())
+				_, err := pipe.Exec(ctx)
 				if err != nil {
 					resp, _ := json.Marshal(WSMessage{Type: "matchmaking_failed"})
 					safeWrite(msg.client.send, resp)
 				}
 
 			case "cancel_queue":
-				h.rdb.ZRem(context.Background(), "queue:active", msg.client.id)
+				h.rdb.SRem(context.Background(), "queue:waiting", msg.client.id)
+				h.rdb.Del(context.Background(), "queue:user:"+msg.client.id)
 				resp, _ := json.Marshal(WSMessage{Type: "queue_cancelled"})
 				safeWrite(msg.client.send, resp)
 
@@ -402,8 +407,11 @@ func (h *Hub) Run() {
 							continue // skip sender to prevent duplicate
 						}
 						if !safeWrite(c.send, payloadBytes) {
-							close(c.send)
-							delete(h.clients, c.id)
+							// Don't close/delete inline — that causes incomplete cleanup and
+							// a double-close panic when unregister fires later.
+							// closeSend() triggers writePump exit → conn.Close() → readPump
+							// error → unregister, which does full cleanup in one place.
+							c.closeSend()
 						}
 					}
 				}
@@ -411,8 +419,7 @@ func (h *Hub) Run() {
 				if sMap, ok := h.spectators[chatMsg.BattleID]; ok {
 					for c := range sMap {
 						if !safeWrite(c.send, payloadBytes) {
-							close(c.send)
-							delete(h.clients, c.id)
+							c.closeSend() // same reasoning as above
 						}
 					}
 				}

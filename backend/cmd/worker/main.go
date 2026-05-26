@@ -46,8 +46,8 @@ func main() {
 	}
 	log.Println("[Judge] Gemini judge service initialized")
 
-	// 4. Matchmaker
-	mm := realtime.NewMatchmaker(rdb)
+	// 4. Matchmaker (needs Postgres to batch-fetch real ELOs each tick)
+	mm := realtime.NewMatchmaker(rdb, pool)
 	go mm.Run()
 
 	// 5. Archiver (with judge wired in)

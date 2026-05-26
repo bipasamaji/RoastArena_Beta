@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -22,10 +23,18 @@ const (
 
 // Client is a single authenticated WebSocket connection.
 type Client struct {
-	id   string
-	conn *websocket.Conn
-	send chan []byte
-	hub  *Hub
+	id        string
+	conn      *websocket.Conn
+	send      chan []byte
+	hub       *Hub
+	closeOnce sync.Once // guards close(send) to prevent double-close panics
+}
+
+// closeSend closes the send channel exactly once, safely.
+// Closing the send channel signals writePump to exit, which in turn
+// causes readPump to return, which queues an unregister for full cleanup.
+func (c *Client) closeSend() {
+	c.closeOnce.Do(func() { close(c.send) })
 }
 
 // WSMessage is the envelope for all WebSocket protocol messages.
