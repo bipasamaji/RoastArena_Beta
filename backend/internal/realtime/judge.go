@@ -37,6 +37,7 @@ func NewJudgeService(ctx context.Context) (*JudgeService, error) {
 func (j *JudgeService) Decide(
 	ctx context.Context,
 	fighter1, fighter2 string,
+	roles MatchRoles,
 	messages []WSMessage,
 ) (string, error) {
 
@@ -46,11 +47,20 @@ func (j *JudgeService) Decide(
 		content := strings.TrimSpace(string(m.Payload))
 		// Strip surrounding JSON string quotes if present
 		content = strings.Trim(content, "\"")
+		
+		var charSuffix string
 		label := "Fighter2"
 		if m.SenderID == fighter1 {
 			label = "Fighter1"
+			if roles.Player1.Name != "" {
+				charSuffix = " [" + roles.Player1.Name + "]"
+			}
+		} else {
+			if roles.Player2.Name != "" {
+				charSuffix = " [" + roles.Player2.Name + "]"
+			}
 		}
-		sb.WriteString(fmt.Sprintf("%s (%s): %s\n", label, m.SenderID, content))
+		sb.WriteString(fmt.Sprintf("%s%s (%s): %s\n", label, charSuffix, m.SenderID, content))
 	}
 
 	transcript := sb.String()
@@ -60,17 +70,38 @@ func (j *JudgeService) Decide(
 		return winner, nil
 	}
 
+	var rolesContext string
+	if roles.Player1.Name != "" && roles.Player2.Name != "" {
+		rolesContext = fmt.Sprintf(
+			`Fighter1 (ID: %s) is roasting on behalf of the character: %q (%s)
+Fighter1 Traits: %s
+
+Fighter2 (ID: %s) is roasting on behalf of the character: %q (%s)
+Fighter2 Traits: %s
+
+Rules for Role-Based Roast Battle:
+- Decide the winner based on how well they roasted on behalf of their assigned character (wit, creativity, originality, burn factor, and channeling the character's traits/persona).
+- Evaluate if they stayed in character while delivering punchy roasts.`,
+			fighter1, roles.Player1.Name, roles.Player1.Description, strings.Join(roles.Player1.RoastTraits, ", "),
+			fighter2, roles.Player2.Name, roles.Player2.Description, strings.Join(roles.Player2.RoastTraits, ", "),
+		)
+	} else {
+		rolesContext = `Rules:
+- Pick the fighter who landed the better roasts overall based on wit, creativity, originality, and burn factor.`
+	}
+
 	prompt := fmt.Sprintf(
-		`You are an expert roast battle judge. Decide who won this roast battle based on wit, creativity, originality, and burn factor.
+		`You are an expert roast battle judge. Decide who won this roast battle.
 
 Fighter1 ID: %s
 Fighter2 ID: %s
+
+%s
 
 Battle Transcript:
 %s
 
 Rules:
-- Pick the fighter who landed the better roasts overall.
 - Do NOT pick based on message count, only on quality.
 - Respond with ONLY valid JSON, no markdown, no explanation, no extra text.
 
@@ -79,6 +110,7 @@ Required response format:
 
 The winner_id MUST be exactly one of: %s  OR  %s`,
 		fighter1, fighter2,
+		rolesContext,
 		transcript,
 		fighter1, fighter2,
 	)

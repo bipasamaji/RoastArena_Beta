@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math/rand"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/redis/go-redis/v9"
+	"google.golang.org/genai"
 )
 
 const (
@@ -50,6 +53,7 @@ type Hub struct {
 	incoming    chan ClientMessage
 	validator   TokenValidator
 	redisEvents chan []byte
+	genaiClient *genai.Client
 
 	// timerEvents feeds timer-fired actions back into the main select loop
 	// safely (timers fire in their own goroutines, not the hub goroutine).
@@ -81,6 +85,11 @@ type TokenValidator func(token string) (userID string, err error)
 // ─── Constructor ──────────────────────────────────────────────────────────────
 
 func NewHub(validator TokenValidator, rdb *redis.Client) *Hub {
+	genaiClient, err := genai.NewClient(context.Background(), nil)
+	if err != nil {
+		fmt.Printf("[Hub] Failed to initialize genai client: %v\n", err)
+	}
+
 	return &Hub{
 		clients:           make(map[string]*Client),
 		fighters:          make(map[string]map[*Client]bool),
@@ -98,6 +107,7 @@ func NewHub(validator TokenValidator, rdb *redis.Client) *Hub {
 		validator:         validator,
 		redisEvents:       make(chan []byte, 64),
 		timerEvents:       make(chan timerEvent, 16),
+		genaiClient:       genaiClient,
 	}
 }
 
@@ -384,6 +394,16 @@ func (h *Hub) Run() {
 				h.rdb.Expire(context.Background(), redisKey, 24*time.Hour)
 				h.rdb.Publish(context.Background(), "battle:msg:"+battleID, data)
 
+				// Trigger bot response if this is a bot match
+				match, exists := h.matches[battleID]
+				if exists && (match.Player1 == nil || match.Player2 == nil) {
+					// Schedule bot response after a short delay (e.g. random 3-8 seconds)
+					delayRange := int64(BotResponseDelayMax - BotResponseDelayMin)
+					responseDelay := time.Duration(rand.Int63n(delayRange)) + BotResponseDelayMin
+					fmt.Printf("[Hub] Chat message received in bot match %s. Scheduling bot response in %v\n", battleID, responseDelay)
+					h.triggerBotResponse(battleID, responseDelay)
+				}
+
 			case "end_battle":
 				battleID := msg.message.BattleID
 				if fMap, ok := h.fighters[battleID]; !ok || !fMap[msg.client] {
@@ -509,6 +529,16 @@ func (h *Hub) Run() {
 				h.mu.Unlock()
 
 				go h.runBattleTicker(tickCtx, battleID, startedAt)
+
+				// Trigger bot opening roast if this is a bot match
+				isBotMatch := payload.Fighter1 == BotUserID || payload.Fighter2 == BotUserID
+				fmt.Printf("[Hub] match_found received: battle=%s, fighter1=%s, fighter2=%s, isBotMatch=%v\n", payload.BattleID, payload.Fighter1, payload.Fighter2, isBotMatch)
+				if isBotMatch {
+					delayRange := int64(BotOpeningDelayMax - BotOpeningDelayMin)
+					openingDelay := time.Duration(rand.Int63n(delayRange)) + BotOpeningDelayMin
+					fmt.Printf("[Hub] Scheduling RoastBot opening roast in %v for battle %s\n", openingDelay, payload.BattleID)
+					h.triggerBotResponse(payload.BattleID, openingDelay)
+				}
 
 			case "chat":
 				chatMsg := WSMessage{}
@@ -693,4 +723,170 @@ func safeWrite(ch chan []byte, msg []byte) bool {
 	default:
 		return false
 	}
+}
+
+// triggerBotResponse schedules or generates a response from the RoastBot.
+func (h *Hub) triggerBotResponse(battleID string, delay time.Duration) {
+	fmt.Printf("[Bot] triggerBotResponse queued for battle %s with delay %v\n", battleID, delay)
+	// We run it in a separate goroutine so it doesn't block the main event loop
+	go func() {
+		time.Sleep(delay)
+
+		ctx := context.Background()
+		infoKey := "battle:" + battleID + ":info"
+		info, err := h.rdb.HGetAll(ctx, infoKey).Result()
+		if err != nil || len(info) == 0 {
+			fmt.Printf("[Bot] Failed to retrieve info for battle %s or battle not found (err: %v, info len: %d)\n", battleID, err, len(info))
+			return
+		}
+
+		// Also check if battle is still in active set in Redis
+		if !h.rdb.SIsMember(ctx, "battles:active", battleID).Val() {
+			fmt.Printf("[Bot] Battle %s is no longer in active battles set in Redis\n", battleID)
+			return
+		}
+
+		fighter1 := info["fighter1"]
+		fighter2 := info["fighter2"]
+		rolesJSON := info["roles"]
+
+		var roles MatchRoles
+		if err := json.Unmarshal([]byte(rolesJSON), &roles); err != nil {
+			fmt.Printf("[Bot] Failed to parse roles for battle %s: %v\n", battleID, err)
+			return
+		}
+
+		// Identify which fighter is the bot
+		var myChar, oppChar Character
+		var myID, oppID string
+		if fighter1 == BotUserID {
+			myChar = roles.Player1
+			myID = fighter1
+			oppChar = roles.Player2
+			oppID = fighter2
+		} else if fighter2 == BotUserID {
+			myChar = roles.Player2
+			myID = fighter2
+			oppChar = roles.Player1
+			oppID = fighter1
+		} else {
+			fmt.Printf("[Bot] Neither fighter in battle %s is the RoastBot. F1: %s, F2: %s\n", battleID, fighter1, fighter2)
+			return
+		}
+
+		// 2. Fetch transcript from Redis
+		msgsKey := "battle:" + battleID + ":msgs"
+		rawMsgs, err := h.rdb.LRange(ctx, msgsKey, 0, -1).Result()
+		if err != nil {
+			fmt.Printf("[Bot] Failed to fetch messages from Redis for battle %s: %v\n", battleID, err)
+			return
+		}
+
+		// Count bot messages to enforce safety limit
+		botMsgCount := 0
+		var sb strings.Builder
+		for _, raw := range rawMsgs {
+			var m WSMessage
+			if err := json.Unmarshal([]byte(raw), &m); err == nil {
+				if m.SenderID == BotUserID {
+					botMsgCount++
+				}
+				senderName := "Opponent"
+				if m.SenderID == myID {
+					senderName = myChar.Name
+				} else if m.SenderID == oppID {
+					senderName = oppChar.Name
+				}
+				content := strings.TrimSpace(string(m.Payload))
+				content = strings.Trim(content, "\"")
+				sb.WriteString(fmt.Sprintf("%s: %s\n", senderName, content))
+			}
+		}
+
+		if botMsgCount >= BotMaxMessages {
+			fmt.Printf("[Bot] Safety limit reached (%d messages) for battle %s\n", BotMaxMessages, battleID)
+			return
+		}
+
+		// 3. Construct prompt
+		var prompt strings.Builder
+		prompt.WriteString(fmt.Sprintf(
+			`You are playing a real-time roast battle game.
+You are roasting on behalf of the character: %q
+Description: %s
+Your Roast Traits to channel: %v
+
+Your opponent is playing as the character: %q
+Description: %s
+Their Roast Traits (you can attack these): %v
+
+Task:
+Generate a single, short, witty, and savage roast message to send to your opponent.
+Rules:
+- Your response must be in-character. Channel your traits and persona.
+- Keep it concise (1-2 sentences), punchy, and suited for a real-time chat room.
+- Direct the roast at your opponent's character and traits.
+- Respond with ONLY the roast text itself. No meta-commentary, no explanation, no quotes around the roast.
+
+`,
+			myChar.Name, myChar.Description, myChar.RoastTraits,
+			oppChar.Name, oppChar.Description, oppChar.RoastTraits,
+		))
+
+		transcript := sb.String()
+		if len(transcript) > 0 {
+			prompt.WriteString(fmt.Sprintf("Chat transcript so far:\n%s\n\nBased on the chat history, reply to the last message and keep the battle going.", transcript))
+		} else {
+			prompt.WriteString("You are starting the battle! Fire the opening roast.")
+		}
+
+		// 4. Generate content from Gemini
+		if h.genaiClient == nil {
+			fmt.Println("[Bot] genai client is nil, cannot generate response")
+			return
+		}
+
+		fmt.Printf("[Bot] Requesting Gemini generation for battle %s using model %s...\n", battleID, GeminiModel)
+		result, err := h.genaiClient.Models.GenerateContent(
+			ctx,
+			GeminiModel,
+			genai.Text(prompt.String()),
+			nil,
+		)
+		if err != nil {
+			fmt.Printf("[Bot] Gemini API error in battle %s: %v\n", battleID, err)
+			return
+		}
+
+		generatedRoast := strings.TrimSpace(result.Text())
+		generatedRoast = strings.Trim(generatedRoast, "\"")
+		generatedRoast = strings.Trim(generatedRoast, "'")
+		generatedRoast = strings.TrimSpace(generatedRoast)
+
+		if generatedRoast == "" {
+			fmt.Printf("[Bot] Gemini returned empty response for battle %s\n", battleID)
+			return
+		}
+
+		// 5. Send/publish the chat message
+		chatMsg := WSMessage{
+			Type:      "chat",
+			BattleID:  battleID,
+			SenderID:  BotUserID,
+			Payload:   json.RawMessage(fmt.Sprintf("%q", generatedRoast)),
+			Timestamp: time.Now().UnixMilli(),
+		}
+
+		data, err := json.Marshal(chatMsg)
+		if err != nil {
+			fmt.Printf("[Bot] Failed to marshal bot message: %v\n", err)
+			return
+		}
+
+		h.rdb.RPush(ctx, msgsKey, data)
+		h.rdb.Expire(ctx, msgsKey, 24*time.Hour)
+		h.rdb.Publish(ctx, "battle:msg:"+battleID, data)
+
+		fmt.Printf("[Bot] Sent message in battle %s: %q (total bot messages: %d)\n", battleID, generatedRoast, botMsgCount+1)
+	}()
 }
