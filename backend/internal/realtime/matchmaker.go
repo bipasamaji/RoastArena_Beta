@@ -157,6 +157,7 @@ func (m *Matchmaker) tick(ctx context.Context) {
 // createMatch removes both users from the queue and publishes match_found.
 func (m *Matchmaker) createMatch(ctx context.Context, a, b queueEntry) {
 	battleID := uuid.New().String()
+	roles := AssignRoles()
 
 	// Atomically remove both users from the queue
 	pipe := m.rdb.Pipeline()
@@ -173,6 +174,7 @@ func (m *Matchmaker) createMatch(ctx context.Context, a, b queueEntry) {
 		"battle_id": battleID,
 		"fighter1":  a.userID,
 		"fighter2":  b.userID,
+		"roles":     roles,
 	}
 	data, _ := json.Marshal(payload)
 	m.rdb.Publish(ctx, "events:matchmaking", data)

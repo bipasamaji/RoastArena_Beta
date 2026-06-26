@@ -1,175 +1,217 @@
 import { useEffect, useState } from "react";
 import { motion, AnimatePresence } from "motion/react";
-import { Star, Zap, Shield } from "lucide-react";
+import { Zap } from "lucide-react";
+import type { Character } from "../../../types";
 
-interface Player {
-  name: string;
-  rating: number;
-  avatar: string;
-  tag: string;
-  wins: number;
+interface Props {
+  onComplete: () => void;
+  battleId?: string;
+  yourCharacter?: Character;
+  opponentCharacter?: Character;
 }
 
-const PLAYER_LEFT: Player = {
-  name: "RoastKing",
-  rating: 2847,
-  avatar:
-    "https://images.unsplash.com/photo-1658797505545-9c7b6be1ab9d?crop=entropy&cs=tinysrgb&fit=max&fm=jpg&ixid=M3w3Nzg4Nzd8MHwxfHNlYXJjaHwxfHx5b3VuZyUyMG1hbiUyMHBvcnRyYWl0JTIwZGFyayUyMGJhY2tncm91bmR8ZW58MXx8fHwxNzc3MDU4ODk2fDA&ixlib=rb-4.1.0&q=80&w=400",
-  tag: "CHALLENGER",
-  wins: 142,
+const DEFAULT_CHAR_LEFT: Character = {
+  name: "Batman",
+  description: "The billionaire vigilante who dresses like a giant bat instead of going to therapy.",
+  roastTraits: [
+    "Spends billions on bat-themed toys instead of fixing Gotham.",
+    "Raspy, deep voice sounds like he's gargling gravel.",
+    "Lives in a damp cave with bats, very antisocial.",
+    "Refuses to go to therapy, prefers to punch clowns.",
+  ]
 };
 
-const PLAYER_RIGHT: Player = {
-  name: "WordSlayer",
-  rating: 3102,
-  avatar:
-    "https://images.unsplash.com/photo-1660057873647-882398b8ec1f?crop=entropy&cs=tinysrgb&fit=max&fm=jpg&ixid=M3w3Nzg4Nzd8MHwxfHNlYXJjaHwxfHx5b3VuZyUyMHdvbWFuJTIwcG9ydHJhaXQlMjBkYXJrJTIwYmFja2dyb3VuZHxlbnwxfHx8fDE3NzcwNTg4OTZ8MA&ixlib=rb-4.1.0&q=80&w=400",
-  tag: "RANKED #4",
-  wins: 231,
+const DEFAULT_CHAR_RIGHT: Character = {
+  name: "Iron Man",
+  description: "The arrogant billionaire Tony Stark who built a suit to hide his daddy issues.",
+  roastTraits: [
+    "Arrogant egoist who put his own name on a skyscraper.",
+    "Accidentally created a genocidal AI (Ultron) because he was bored.",
+    "Needs a computerized assistant to tell him how to fly.",
+    "Blew up his own mansion by giving his address to terrorists.",
+  ]
 };
 
-interface PlayerCardProps {
-  player: Player;
+function getCharacterEmoji(name: string): string {
+  const map: Record<string, string> = {
+    "Elon Musk": "🚀",
+    "Mark Zuckerberg": "🕶️",
+    "Steve Jobs": "🍎",
+    "Bill Gates": "💻",
+    "Donald Trump": "🍊",
+    "Kim Jong Un": "🧱",
+    "Harry Potter": "⚡",
+    "Lord Voldemort": "🐍",
+    "Batman": "🦇",
+    "The Joker": "🤡",
+    "Iron Man": "🤖",
+    "Sherlock Holmes": "🔍",
+    "Dr. Gregory House": "💊",
+    "Barack Obama": "🇺🇸",
+    "Gordon Ramsay": "🍳",
+    "Guy Fieri": "🔥",
+    "Shrek": "👹",
+    "Donkey": "🫏",
+    "Taylor Swift": "🎤",
+    "Kanye West": "👑",
+    "Cristiano Ronaldo": "⚽",
+    "Lionel Messi": "🐐",
+    "SpongeBob": "🧽",
+    "Squidward": "🐙",
+    "Jeff Bezos": "📦",
+    "LeBron James": "🏀",
+    "Darth Vader": "⚔️",
+    "Luke Skywalker": "🥛",
+    "Mario": "🍄",
+    "Sonic the Hedgehog": "🦔",
+    "Barbie": "💅",
+    "Ken": "🐴",
+    "Peter Griffin": "🐔",
+    "Homer Simpson": "🍩",
+    "Goku": "☄️",
+    "Vegeta": "👑",
+    "Jack Sparrow": "🏴‍☠️",
+    "Wolverine": "🐾",
+    "Pikachu": "⚡",
+    "Dwight Schrute": "🌱",
+  };
+  return map[name] || "🔥";
+}
+
+interface CharacterCardProps {
+  character: Character;
   accentColor: string;
   side: "left" | "right";
 }
 
-function PlayerCard({ player, accentColor, side }: PlayerCardProps) {
+function CharacterCard({ character, accentColor, side }: CharacterCardProps) {
+  const emoji = getCharacterEmoji(character.name);
   return (
-    <div className="flex flex-col items-center" style={{ gap: 20 }}>
-      {/* Rating badge — top */}
-      <motion.div
-        initial={{ opacity: 0, y: -10 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ delay: side === "left" ? 0.9 : 1.1, duration: 0.5 }}
-        className="flex items-center gap-1 px-3 py-1 rounded-full"
+    <div
+      className="flex flex-col items-center p-6 rounded-3xl"
+      style={{
+        gap: 16,
+        width: 320,
+        background: "rgba(255,255,255,0.02)",
+        border: `1px solid ${accentColor}20`,
+        backdropFilter: "blur(16px)",
+        boxShadow: `0 8px 32px rgba(0,0,0,0.5), inset 0 1px 0 rgba(255,255,255,0.05)`,
+      }}
+    >
+      {/* Label */}
+      <span
         style={{
-          border: `1px solid ${accentColor}40`,
-          background: `${accentColor}10`,
+          color: accentColor,
+          fontSize: "0.65rem",
+          fontWeight: 700,
+          letterSpacing: "0.2em",
+          textTransform: "uppercase",
         }}
       >
-        <Star
-          style={{ width: 11, height: 11, color: accentColor, fill: accentColor }}
-        />
-        <span
-          style={{
-            color: accentColor,
-            fontSize: "0.7rem",
-            fontWeight: 600,
-            letterSpacing: "0.08em",
-          }}
-        >
-          {player.rating.toLocaleString()} ELO
-        </span>
-      </motion.div>
+        {side === "left" ? "Your Character" : "Opponent Target"}
+      </span>
 
-      {/* Avatar */}
+      {/* Avatar Emoji */}
       <div className="relative">
-        {/* Outer glow ring */}
         <motion.div
           animate={{
             boxShadow: [
-              `0 0 20px ${accentColor}40`,
-              `0 0 45px ${accentColor}70`,
-              `0 0 20px ${accentColor}40`,
+              `0 0 20px ${accentColor}20`,
+              `0 0 45px ${accentColor}50`,
+              `0 0 20px ${accentColor}20`,
             ],
           }}
           transition={{ duration: 2.5, repeat: Infinity, ease: "easeInOut" }}
           className="absolute rounded-full pointer-events-none"
           style={{
             inset: -4,
-            border: `2px solid ${accentColor}60`,
+            border: `2px solid ${accentColor}40`,
             borderRadius: "50%",
           }}
         />
-        {/* Soft glow blob behind avatar */}
         <div
-          className="absolute rounded-full pointer-events-none"
+          className="relative overflow-hidden rounded-full flex items-center justify-center"
           style={{
-            inset: -16,
-            background: `radial-gradient(circle, ${accentColor}25 0%, transparent 70%)`,
-            filter: "blur(12px)",
-          }}
-        />
-        {/* Avatar image */}
-        <div
-          className="relative overflow-hidden rounded-full"
-          style={{
-            width: 130,
-            height: 130,
-            border: `2px solid ${accentColor}80`,
-            boxShadow: `0 0 0 1px ${accentColor}20`,
+            width: 100,
+            height: 100,
+            background: `radial-gradient(circle at 35% 35%, ${accentColor}30, rgba(0,0,0,0.85))`,
+            border: `2px solid ${accentColor}60`,
+            fontSize: "3rem",
           }}
         >
-          <img
-            src={player.avatar}
-            alt={player.name}
-            className="w-full h-full"
-            style={{ objectFit: "cover", objectPosition: "center top" }}
-          />
-          {/* Overlay gradient */}
-          <div
-            className="absolute inset-0"
-            style={{
-              background: `linear-gradient(to bottom, transparent 60%, ${accentColor}18)`,
-            }}
-          />
+          {emoji}
         </div>
       </div>
 
-      {/* Name */}
+      {/* Name and Description */}
       <div className="text-center" style={{ gap: 6, display: "flex", flexDirection: "column", alignItems: "center" }}>
         <h3
           style={{
             color: "#ffffff",
-            fontSize: "1.15rem",
-            fontWeight: 600,
-            letterSpacing: "0.06em",
+            fontSize: "1.25rem",
+            fontWeight: 700,
+            letterSpacing: "0.05em",
             fontFamily: "'Poppins', sans-serif",
           }}
         >
-          {player.name}
+          {character.name}
         </h3>
-        <div className="flex items-center gap-3">
-          <div
-            className="flex items-center gap-1"
-            style={{ color: "rgba(255,255,255,0.35)", fontSize: "0.68rem" }}
-          >
-            <Zap style={{ width: 11, height: 11, color: accentColor }} />
-            <span style={{ letterSpacing: "0.06em" }}>{player.wins} wins</span>
-          </div>
-        </div>
+        <p
+          style={{
+            color: "rgba(255,255,255,0.5)",
+            fontSize: "0.72rem",
+            lineHeight: 1.45,
+            minHeight: 48,
+          }}
+        >
+          {character.description}
+        </p>
       </div>
 
-      {/* Tag badge */}
-      <div
-        className="uppercase"
-        style={{
-          padding: "5px 14px",
-          borderRadius: 100,
-          border: `1px solid ${accentColor}35`,
-          background: `${accentColor}08`,
-          color: accentColor,
-          fontSize: "0.6rem",
-          fontWeight: 600,
-          letterSpacing: "0.2em",
-        }}
-      >
-        {player.tag}
+      {/* Roast Traits */}
+      <div className="w-full flex flex-col align-start" style={{ gap: 8, marginTop: 8 }}>
+        <span
+          style={{
+            color: "rgba(255,255,255,0.25)",
+            fontSize: "0.6rem",
+            letterSpacing: "0.12em",
+            fontWeight: 600,
+            textTransform: "uppercase",
+          }}
+        >
+          {side === "left" ? "Your Weaknesses" : "Weakness / Ammo"}
+        </span>
+        <div
+          className="flex flex-col gap-1.5 w-full overflow-y-auto pr-1"
+          style={{ scrollbarWidth: "none", height: 110 }}
+        >
+          {character.roastTraits.map((trait, i) => (
+            <div
+              key={i}
+              className="flex items-start gap-2 p-2 rounded-xl"
+              style={{
+                background: "rgba(255,255,255,0.03)",
+                border: "1px solid rgba(255,255,255,0.04)",
+              }}
+            >
+              <span style={{ color: accentColor, fontSize: 10, marginTop: 2 }}>⚡</span>
+              <span style={{ color: "rgba(255,255,255,0.8)", fontSize: "0.68rem", lineHeight: 1.3 }}>
+                {trait}
+              </span>
+            </div>
+          ))}
+        </div>
       </div>
     </div>
   );
 }
 
-interface Props {
-  onComplete: () => void;
-  battleId?: string;
-}
-
-
-export function VersusScreen({ onComplete, battleId = "" }: Props) {
+export function VersusScreen({ onComplete, battleId = "", yourCharacter, opponentCharacter }: Props) {
   const [count, setCount] = useState(3);
   const [phase, setPhase] = useState<"countdown" | "fight" | "done">("countdown");
+
+  const charLeft = yourCharacter || DEFAULT_CHAR_LEFT;
+  const charRight = opponentCharacter || DEFAULT_CHAR_RIGHT;
 
   useEffect(() => {
     const interval = setInterval(() => {
@@ -191,7 +233,7 @@ export function VersusScreen({ onComplete, battleId = "" }: Props) {
       const t = setTimeout(() => {
         setPhase("done");
         setTimeout(onComplete, 600);
-      }, 1800);
+      }, 2500); // slightly longer so players can inspect characters
       return () => clearTimeout(t);
     }
   }, [phase, onComplete]);
@@ -216,7 +258,7 @@ export function VersusScreen({ onComplete, battleId = "" }: Props) {
         }}
       />
 
-      {/* Left ambient glow */}
+      {/* Ambient glows */}
       <motion.div
         initial={{ opacity: 0, x: -80 }}
         animate={{ opacity: 1, x: 0 }}
@@ -227,11 +269,10 @@ export function VersusScreen({ onComplete, battleId = "" }: Props) {
           width: 500,
           height: 500,
           background:
-            "radial-gradient(circle, rgba(0,240,255,0.1) 0%, transparent 65%)",
+            "radial-gradient(circle, rgba(0,240,255,0.08) 0%, transparent 65%)",
           filter: "blur(50px)",
         }}
       />
-      {/* Right ambient glow */}
       <motion.div
         initial={{ opacity: 0, x: 80 }}
         animate={{ opacity: 1, x: 0 }}
@@ -242,7 +283,7 @@ export function VersusScreen({ onComplete, battleId = "" }: Props) {
           width: 500,
           height: 500,
           background:
-            "radial-gradient(circle, rgba(255,0,110,0.1) 0%, transparent 65%)",
+            "radial-gradient(circle, rgba(255,0,110,0.08) 0%, transparent 65%)",
           filter: "blur(50px)",
         }}
       />
@@ -255,21 +296,21 @@ export function VersusScreen({ onComplete, battleId = "" }: Props) {
         className="absolute pointer-events-none"
         style={{
           top: "50%",
-          left: "10%",
-          right: "10%",
+          left: "5%",
+          right: "5%",
           height: 1,
           background:
-            "linear-gradient(to right, transparent, rgba(0,240,255,0.15) 30%, rgba(255,0,110,0.15) 70%, transparent)",
+            "linear-gradient(to right, transparent, rgba(0,240,255,0.12) 30%, rgba(255,0,110,0.12) 70%, transparent)",
           transformOrigin: "center",
         }}
       />
 
-      {/* MATCH FOUND label */}
+      {/* Header label */}
       <motion.div
         initial={{ opacity: 0, y: -20 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ delay: 0.2, duration: 0.6 }}
-        className="absolute top-12 flex items-center gap-3"
+        className="absolute top-10 flex items-center gap-3"
       >
         <motion.div
           animate={{ opacity: [1, 0.3, 1] }}
@@ -281,10 +322,10 @@ export function VersusScreen({ onComplete, battleId = "" }: Props) {
             color: "rgba(255,255,255,0.3)",
             fontSize: "0.65rem",
             letterSpacing: "0.25em",
-            fontWeight: 400,
+            fontWeight: 500,
           }}
         >
-          MATCH FOUND — BATTLE COMMENCING
+          ROLE ASSIGNED — BATTLE COMMENCING
         </span>
         <motion.div
           animate={{ opacity: [1, 0.3, 1] }}
@@ -293,27 +334,23 @@ export function VersusScreen({ onComplete, battleId = "" }: Props) {
         />
       </motion.div>
 
-      {/* Main row: Player1 | VS+Countdown | Player2 */}
+      {/* Main row: Character 1 | VS+Countdown | Character 2 */}
       <div
-        className="relative flex items-center w-full max-w-4xl px-8"
+        className="relative flex items-center w-full max-w-5xl px-8 z-10"
         style={{ gap: 40, justifyContent: "center" }}
       >
-        {/* Player 1 — left */}
+        {/* Your Character — left */}
         <motion.div
           initial={{ x: -180, opacity: 0 }}
           animate={{ x: 0, opacity: 1 }}
           transition={{ duration: 0.75, ease: [0.16, 1, 0.3, 1], delay: 0.1 }}
           style={{ flex: 1, display: "flex", justifyContent: "flex-end" }}
         >
-          <PlayerCard player={PLAYER_LEFT} accentColor="#00f0ff" side="left" />
+          <CharacterCard character={charLeft} accentColor="#00f0ff" side="left" />
         </motion.div>
 
         {/* VS + Countdown center */}
-        <div
-          className="flex flex-col items-center"
-          style={{ gap: 16, minWidth: 120 }}
-        >
-          {/* VS text */}
+        <div className="flex flex-col items-center" style={{ gap: 16, minWidth: 120 }}>
           <motion.div
             initial={{ scale: 0, opacity: 0 }}
             animate={{ scale: 1, opacity: 1 }}
@@ -342,13 +379,7 @@ export function VersusScreen({ onComplete, battleId = "" }: Props) {
           </motion.div>
 
           {/* Countdown */}
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ delay: 0.9 }}
-            className="text-center"
-            style={{ minHeight: 72 }}
-          >
+          <div className="text-center" style={{ minHeight: 72 }}>
             <AnimatePresence mode="wait">
               {phase === "countdown" && (
                 <motion.div
@@ -415,7 +446,6 @@ export function VersusScreen({ onComplete, battleId = "" }: Props) {
                   >
                     FIGHT!
                   </span>
-                  {/* Fight burst rings */}
                   <div className="relative flex items-center justify-center" style={{ width: 60, height: 60 }}>
                     {[0, 0.1, 0.2].map((delay, i) => (
                       <motion.div
@@ -431,17 +461,17 @@ export function VersusScreen({ onComplete, battleId = "" }: Props) {
                 </motion.div>
               )}
             </AnimatePresence>
-          </motion.div>
+          </div>
         </div>
 
-        {/* Player 2 — right */}
+        {/* Opponent Character — right */}
         <motion.div
           initial={{ x: 180, opacity: 0 }}
           animate={{ x: 0, opacity: 1 }}
           transition={{ duration: 0.75, ease: [0.16, 1, 0.3, 1], delay: 0.1 }}
           style={{ flex: 1, display: "flex", justifyContent: "flex-start" }}
         >
-          <PlayerCard player={PLAYER_RIGHT} accentColor="#ff006e" side="right" />
+          <CharacterCard character={charRight} accentColor="#ff006e" side="right" />
         </motion.div>
       </div>
 
@@ -450,7 +480,7 @@ export function VersusScreen({ onComplete, battleId = "" }: Props) {
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         transition={{ delay: 1.2 }}
-        className="absolute bottom-10 text-center"
+        className="absolute bottom-6 text-center"
       >
         <p
           style={{

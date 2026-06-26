@@ -1,10 +1,10 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useNavigate } from "react-router";
-import { ThumbsUp, ThumbsDown, Send, Smile, Clock, WifiOff } from "lucide-react";
+import { ThumbsUp, ThumbsDown, Send, Smile, Clock, WifiOff, ClipboardCheck } from "lucide-react";
 import { useWS, type WSMessage } from "../../../app/WSContext";
 import { getStoredAccessToken } from "../../../store";
 import { ROUTES } from "../../../app/config";
-import { getMe, getLiveBattles } from "../../../services/api";
+import type { Character } from "../../../types";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 type MsgType = "opponent" | "user" | "spectator";
@@ -52,6 +52,52 @@ function formatTime(secs: number): string {
   const m = Math.floor(Math.max(0, secs) / 60).toString().padStart(2, "0");
   const s = (Math.max(0, secs) % 60).toString().padStart(2, "0");
   return `${m}:${s}`;
+}
+
+function getCharacterEmoji(name: string): string {
+  const map: Record<string, string> = {
+    "Elon Musk": "🚀",
+    "Mark Zuckerberg": "🕶️",
+    "Steve Jobs": "🍎",
+    "Bill Gates": "💻",
+    "Donald Trump": "🍊",
+    "Kim Jong Un": "🧱",
+    "Harry Potter": "⚡",
+    "Lord Voldemort": "🐍",
+    "Batman": "🦇",
+    "The Joker": "🤡",
+    "Iron Man": "🤖",
+    "Sherlock Holmes": "🔍",
+    "Dr. Gregory House": "💊",
+    "Barack Obama": "🇺🇸",
+    "Gordon Ramsay": "🍳",
+    "Guy Fieri": "🔥",
+    "Shrek": "👹",
+    "Donkey": "🫏",
+    "Taylor Swift": "🎤",
+    "Kanye West": "👑",
+    "Cristiano Ronaldo": "⚽",
+    "Lionel Messi": "🐐",
+    "SpongeBob": "🧽",
+    "Squidward": "🐙",
+    "Jeff Bezos": "📦",
+    "LeBron James": "🏀",
+    "Darth Vader": "⚔️",
+    "Luke Skywalker": "🥛",
+    "Mario": "🍄",
+    "Sonic the Hedgehog": "🦔",
+    "Barbie": "💅",
+    "Ken": "🐴",
+    "Peter Griffin": "🐔",
+    "Homer Simpson": "🍩",
+    "Goku": "☄️",
+    "Vegeta": "👑",
+    "Jack Sparrow": "🏴‍☠️",
+    "Wolverine": "🐾",
+    "Pikachu": "⚡",
+    "Dwight Schrute": "🌱",
+  };
+  return map[name] || "🔥";
 }
 
 // ─── Reaction Pills ────────────────────────────────────────────────────────────
@@ -265,6 +311,16 @@ export function ChatRoom({ battleId, isSpectator = false }: ChatRoomProps) {
   const [myAlias, setMyAlias] = useState<string>("You");
   const [opponentAlias, setOpponentAlias] = useState<string>("Opponent");
 
+  // Character role assignments
+  const [yourCharacter, setYourCharacter] = useState<Character | null>(null);
+  const [opponentCharacter, setOpponentCharacter] = useState<Character | null>(null);
+  const [showCheatSheet, setShowCheatSheet] = useState<boolean>(true);
+  const [copiedTrait, setCopiedTrait] = useState<string | null>(null);
+
+  // Spectator matching IDs
+  const [fighter1Id, setFighter1Id] = useState<string>("");
+  const [fighter2Id, setFighter2Id] = useState<string>("");
+
   const [messages, setMessages] = useState<Message[]>([]);
   const [typing] = useState<{ name: string; side: "left" | "right" }[]>([]);
   const [remainingTime, setRemainingTime] = useState(BATTLE_DURATION);
@@ -282,6 +338,26 @@ export function ChatRoom({ battleId, isSpectator = false }: ChatRoomProps) {
       disconnect("chat unmount");
     };
   }, [connect, disconnect]);
+
+  // Load characters from cache on mount (sessionStorage)
+  useEffect(() => {
+    try {
+      const cachedSelf = sessionStorage.getItem(`battle_char_self_${battleId}`);
+      const cachedOpp = sessionStorage.getItem(`battle_char_opp_${battleId}`);
+      if (cachedSelf) {
+        const char = JSON.parse(cachedSelf);
+        setYourCharacter(char);
+        setMyAlias(char.name);
+      }
+      if (cachedOpp) {
+        const char = JSON.parse(cachedOpp);
+        setOpponentCharacter(char);
+        setOpponentAlias(char.name);
+      }
+    } catch (e) {
+      console.error("Failed to load cached characters:", e);
+    }
+  }, [battleId]);
 
   // Auto-scroll to bottom on new messages
   useEffect(() => {
@@ -321,48 +397,96 @@ export function ChatRoom({ battleId, isSpectator = false }: ChatRoomProps) {
     return () => clearTimeout(t);
   }, [battleOver, navigate]);
 
+  // Copy trait to clipboard
+  const handleCopyTrait = (trait: string) => {
+    navigator.clipboard.writeText(trait);
+    setCopiedTrait(trait);
+    setTimeout(() => setCopiedTrait(null), 1500);
+  };
+
   // WS message subscription
   useEffect(() => {
     return subscribe((msg: WSMessage) => {
       // Only handle messages for this battle
       if (msg.battle_id && msg.battle_id !== battleId) return;
+      if (msg.matchId && msg.matchId !== battleId) return;
 
       switch (msg.type) {
+        case "match_found": {
+          const yourChar = msg.yourCharacter;
+          const oppChar = msg.opponentCharacter;
+          if (yourChar) {
+            setYourCharacter(yourChar);
+            setMyAlias(yourChar.name);
+          }
+          if (oppChar) {
+            setOpponentCharacter(oppChar);
+            setOpponentAlias(oppChar.name);
+          }
+          if (msg.fighter1) setFighter1Id(msg.fighter1);
+          if (msg.fighter2) setFighter2Id(msg.fighter2);
+          break;
+        }
+
         case "chat_history": {
           if (!msg.messages) return;
           const historyMessages = msg.messages.map((m: WSMessage) => {
             const payload = m.payload as { content?: string; username?: string } | undefined;
             const content = payload?.content ?? String(m.payload ?? "");
             const senderId = m.sender_id ?? "unknown";
-            // If we are a spectator, everyone is "opponent". If we are a fighter, our own messages are "self".
             const isSelf = senderId === myId;
+            
+            // Set correct avatars based on character assignments
+            let avatarEmoji = "🔥";
+            if (isSpectator) {
+              if (senderId === fighter1Id && yourCharacter) {
+                avatarEmoji = getCharacterEmoji(yourCharacter.name);
+              } else if (senderId === fighter2Id && opponentCharacter) {
+                avatarEmoji = getCharacterEmoji(opponentCharacter.name);
+              }
+            } else {
+              avatarEmoji = isSelf 
+                ? (yourCharacter ? getCharacterEmoji(yourCharacter.name) : "⚡")
+                : (opponentCharacter ? getCharacterEmoji(opponentCharacter.name) : "🔥");
+            }
+
             return {
               id: uid(),
               type: isSpectator ? "opponent" : (isSelf ? "user" : "opponent"),
-              username: payload?.username ?? senderId.slice(0, 8),
-              avatar: "🔥",
+              username: payload?.username ?? (isSelf ? myAlias : opponentAlias),
+              avatar: avatarEmoji,
               content,
               timestamp: now(),
               reactions: [{ emoji: "🔥", count: 0 }, { emoji: "😂", count: 0 }],
               votes: { up: 0, down: 0 },
             };
           });
-          // Replace existing messages with history, or merge them? Usually replacing is fine since this arrives quickly on join
           setMessages(historyMessages as Message[]);
           break;
         }
 
         case "chat": {
-          // Dedup: skip messages we sent (we already added them optimistically)
           if (msg.sender_id === myId) return;
           const payload = msg.payload as { content?: string; username?: string } | undefined;
           const content = payload?.content ?? String(msg.payload ?? "");
           const senderId = msg.sender_id ?? "unknown";
+          
+          let avatarEmoji = "🔥";
+          if (isSpectator) {
+            if (senderId === fighter1Id && yourCharacter) {
+              avatarEmoji = getCharacterEmoji(yourCharacter.name);
+            } else if (senderId === fighter2Id && opponentCharacter) {
+              avatarEmoji = getCharacterEmoji(opponentCharacter.name);
+            }
+          } else {
+            avatarEmoji = opponentCharacter ? getCharacterEmoji(opponentCharacter.name) : "🔥";
+          }
+
           setMessages(prev => [...prev, {
             id: uid(),
             type: isSpectator ? "opponent" : "opponent",
-            username: payload?.username ?? senderId.slice(0, 8),
-            avatar: "🔥",
+            username: payload?.username ?? opponentAlias,
+            avatar: avatarEmoji,
             content,
             timestamp: now(),
             reactions: [{ emoji: "🔥", count: 0 }, { emoji: "😂", count: 0 }],
@@ -397,14 +521,16 @@ export function ChatRoom({ battleId, isSpectator = false }: ChatRoomProps) {
           break;
       }
     });
-  }, [subscribe, battleId, myId, isSpectator]);
+  }, [subscribe, battleId, myId, isSpectator, yourCharacter, opponentCharacter, myAlias, opponentAlias, fighter1Id, fighter2Id]);
 
   const handleSend = useCallback((text: string) => {
     if (isSpectator || battleOver || opponentDisconnected) return;
 
+    const myEmoji = yourCharacter ? getCharacterEmoji(yourCharacter.name) : "⚡";
+
     // Optimistic local add
     setMessages(prev => [...prev, {
-      id: uid(), type: "user", username: myAlias, avatar: "⚡", content: text,
+      id: uid(), type: "user", username: myAlias, avatar: myEmoji, content: text,
       timestamp: now(),
       reactions: [{ emoji: "🔥", count: 0 }, { emoji: "😂", count: 0 }],
       votes: { up: 0, down: 0 },
@@ -419,24 +545,54 @@ export function ChatRoom({ battleId, isSpectator = false }: ChatRoomProps) {
           username: myAlias 
       } 
     });
-  }, [send, battleId, isSpectator, battleOver, opponentDisconnected, myAlias]);
+  }, [send, battleId, isSpectator, battleOver, opponentDisconnected, myAlias, yourCharacter]);
 
   const timerPercent = (remainingTime / BATTLE_DURATION) * 100;
   const timerColor = remainingTime > 120 ? "#22c55e" : remainingTime > 60 ? "#f59e0b" : "#ef4444";
 
   return (
-    <div className="flex flex-col h-screen w-screen" style={{ background: "#130f0c" }}>
+    <div className="flex flex-col h-screen w-screen" style={{ background: "#130f0c", fontFamily: "'Poppins', sans-serif" }}>
 
       {/* ── Header ── */}
-      <div className="flex items-center gap-3 py-3 px-5 shrink-0"
+      <div className="flex items-center gap-4 py-3 px-5 shrink-0"
         style={{ borderBottom: "1px solid rgba(255,255,255,0.06)", background: "rgba(13,11,10,0.95)", backdropFilter: "blur(20px)" }}>
-        {/* Battle label */}
-        <div className="h-px flex-1" style={{ background: "linear-gradient(90deg, transparent, rgba(249,115,22,0.25))" }} />
-        <span style={{ color: "#6b7280", fontSize: 11, letterSpacing: "0.14em", fontWeight: 600 }}>
-          {battleId ? `BATTLE · ${battleId.slice(0, 8).toUpperCase()}` : "ROAST ARENA"}
-          {isSpectator && " · SPECTATING"}
-        </span>
-        <div className="h-px flex-1" style={{ background: "linear-gradient(270deg, transparent, rgba(249,115,22,0.25))" }} />
+        {/* Character Title Matchup */}
+        <div className="flex items-center gap-2">
+          {yourCharacter && (
+            <span className="text-sm font-bold text-white flex items-center gap-1.5">
+              <span>{getCharacterEmoji(yourCharacter.name)}</span> {yourCharacter.name}
+            </span>
+          )}
+          {yourCharacter && opponentCharacter && <span className="text-xs text-gray-500 font-bold">VS</span>}
+          {opponentCharacter && (
+            <span className="text-sm font-bold text-[#ef4444] flex items-center gap-1.5">
+              <span>{getCharacterEmoji(opponentCharacter.name)}</span> {opponentCharacter.name}
+            </span>
+          )}
+          {!yourCharacter && (
+            <span style={{ color: "#6b7280", fontSize: 11, letterSpacing: "0.14em", fontWeight: 600 }}>
+              {battleId ? `BATTLE · ${battleId.slice(0, 8).toUpperCase()}` : "ROAST ARENA"}
+              {isSpectator && " · SPECTATING"}
+            </span>
+          )}
+        </div>
+
+        <div className="h-px flex-1" style={{ background: "linear-gradient(90deg, transparent, rgba(249,115,22,0.15))" }} />
+
+        {/* Roast Sheet Toggle Button */}
+        {opponentCharacter && !isSpectator && (
+          <button
+            onClick={() => setShowCheatSheet(p => !p)}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl transition-all hover:scale-105 active:scale-95 text-xs font-semibold cursor-pointer"
+            style={{
+              background: showCheatSheet ? "rgba(249,115,22,0.15)" : "rgba(255,255,255,0.04)",
+              border: showCheatSheet ? "1px solid rgba(249,115,22,0.3)" : "1px solid rgba(255,255,255,0.08)",
+              color: showCheatSheet ? "#f97316" : "#e5e7eb",
+            }}
+          >
+            ⚔️ ROAST AMMO
+          </button>
+        )}
 
         {/* Timer */}
         <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl shrink-0"
@@ -465,21 +621,86 @@ export function ChatRoom({ battleId, isSpectator = false }: ChatRoomProps) {
         </div>
       )}
 
-      {/* ── Messages ── */}
-      <div className="flex-1 overflow-y-auto px-4 py-4"
-        style={{ scrollbarWidth: "thin", scrollbarColor: "rgba(249,115,22,0.12) transparent" }}>
-        {messages.length === 0 && (
-          <div className="flex items-center justify-center h-full">
-            <p style={{ color: "rgba(255,255,255,0.15)", fontSize: 13, letterSpacing: "0.1em" }}>
-              {isSpectator ? "Waiting for fighters to roast..." : "Be the first to drop a roast 🔥"}
-            </p>
+      {/* ── Main Layout Body Area ── */}
+      <div className="flex-1 flex min-h-0 w-full relative">
+        {/* Messages */}
+        <div className="flex-1 overflow-y-auto px-4 py-4"
+          style={{ scrollbarWidth: "thin", scrollbarColor: "rgba(249,115,22,0.12) transparent" }}>
+          {messages.length === 0 && (
+            <div className="flex items-center justify-center h-full">
+              <p style={{ color: "rgba(255,255,255,0.15)", fontSize: 13, letterSpacing: "0.1em" }}>
+                {isSpectator ? "Waiting for fighters to roast..." : "Be the first to drop a roast 🔥"}
+              </p>
+            </div>
+          )}
+          <div className="flex flex-col gap-4">
+            {messages.map(msg => <MsgBubble key={msg.id} msg={msg} />)}
+            {typing.map(t => <TypingDots key={t.name} username={t.name} side={t.side} />)}
+            <div ref={bottomRef} />
+          </div>
+        </div>
+
+        {/* Collapsible Roast Cheat Sheet Sidebar */}
+        {opponentCharacter && !isSpectator && showCheatSheet && (
+          <div
+            className="hidden md:flex flex-col w-80 shrink-0 border-l animate-slide-in relative"
+            style={{
+              background: "rgba(13,11,10,0.65)",
+              borderColor: "rgba(255,255,255,0.06)",
+              backdropFilter: "blur(20px)",
+            }}
+          >
+            <div className="p-4 border-b flex items-center justify-between" style={{ borderColor: "rgba(255,255,255,0.06)" }}>
+              <span className="text-xs font-bold text-gray-400 tracking-wider">
+                TARGET WEAKNESSES
+              </span>
+              <span className="text-[10px] text-[#f97316] font-semibold">
+                CLICK TO COPY
+              </span>
+            </div>
+
+            {/* Profile Summary */}
+            <div className="p-4 border-b flex flex-col gap-2" style={{ borderColor: "rgba(255,255,255,0.06)" }}>
+              <div className="flex items-center gap-2">
+                <span className="text-2xl">{getCharacterEmoji(opponentCharacter.name)}</span>
+                <span className="text-sm font-bold text-white">{opponentCharacter.name}</span>
+              </div>
+              <p className="text-[11px] text-gray-500 leading-normal">
+                {opponentCharacter.description}
+              </p>
+            </div>
+
+            {/* Traits List */}
+            <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-2.5" style={{ scrollbarWidth: "none" }}>
+              {opponentCharacter.roastTraits.map((trait, index) => (
+                <button
+                  key={index}
+                  onClick={() => handleCopyTrait(trait)}
+                  className="w-full text-left p-3 rounded-xl transition-all duration-200 hover:bg-white/5 active:scale-[0.98] border cursor-pointer group"
+                  style={{
+                    background: "rgba(255,255,255,0.02)",
+                    borderColor: "rgba(255,255,255,0.04)",
+                  }}
+                >
+                  <div className="flex items-start gap-2.5">
+                    <span className="text-[#f97316] group-hover:scale-110 transition-transform">🔥</span>
+                    <p className="text-xs text-gray-300 group-hover:text-white transition-colors leading-relaxed">
+                      {trait}
+                    </p>
+                  </div>
+                </button>
+              ))}
+            </div>
+
+            {/* Tiny Copied Toast */}
+            {copiedTrait && (
+              <div className="absolute bottom-4 left-4 right-4 bg-[#f97316] text-white text-xs py-2 px-3 rounded-xl flex items-center justify-center gap-1.5 shadow-lg animate-fade-in">
+                <ClipboardCheck size={14} />
+                <span>Copied roast ammo!</span>
+              </div>
+            )}
           </div>
         )}
-        <div className="flex flex-col gap-4">
-          {messages.map(msg => <MsgBubble key={msg.id} msg={msg} />)}
-          {typing.map(t => <TypingDots key={t.name} username={t.name} side={t.side} />)}
-          <div ref={bottomRef} />
-        </div>
       </div>
 
       {/* ── Input ── */}
@@ -511,7 +732,9 @@ export function ChatRoom({ battleId, isSpectator = false }: ChatRoomProps) {
         @keyframes typing-bounce { 0%,80%,100%{transform:translateY(0)} 40%{transform:translateY(-6px)} }
         @keyframes animate-fade-in { from{opacity:0;transform:translateY(4px)} to{opacity:1;transform:translateY(0)} }
         @keyframes progress-drain { from{width:100%} to{width:0%} }
+        @keyframes slide-in { from{transform:translateX(100%)} to{transform:translateX(0)} }
         .animate-fade-in { animation: animate-fade-in 0.2s ease-out both; }
+        .animate-slide-in { animation: slide-in 0.25s cubic-bezier(0.16, 1, 0.3, 1) both; }
       `}</style>
     </div>
   );

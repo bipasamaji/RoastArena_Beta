@@ -30,6 +30,9 @@ type Hub struct {
 	// Reverse lookup: userID → battleID (set on match_found, cleared on cleanup)
 	userBattles map[string]string
 
+	// Active matches map
+	matches map[string]*Match
+
 	// Active battle timers (5-min hard limit)
 	battleTimers map[string]*time.Timer
 	// Per-battle ticker goroutine cancel functions
@@ -83,6 +86,7 @@ func NewHub(validator TokenValidator, rdb *redis.Client) *Hub {
 		fighters:          make(map[string]map[*Client]bool),
 		spectators:        make(map[string]map[*Client]bool),
 		userBattles:       make(map[string]string),
+		matches:           make(map[string]*Match),
 		battleTimers:      make(map[string]*time.Timer),
 		battleTickCancels: make(map[string]context.CancelFunc),
 		reconnectTimers:   make(map[string]*time.Timer),
@@ -146,6 +150,55 @@ func (h *Hub) Run() {
 				})
 				h.broadcastToBattle(pendingBattle, reconnMsg, nil)
 				ctx := context.Background()
+
+				// Send roles back to the reconnected fighter and restore match state in memory
+				infoKey := "battle:" + pendingBattle + ":info"
+				info, err := h.rdb.HGetAll(ctx, infoKey).Result()
+				if err == nil {
+					fighter1 := info["fighter1"]
+					fighter2 := info["fighter2"]
+					rolesJSON := info["roles"]
+
+					var roles MatchRoles
+					if rolesJSON != "" && json.Unmarshal([]byte(rolesJSON), &roles) == nil {
+						if h.matches[pendingBattle] == nil {
+							var p1, p2 *Client
+							for f := range h.fighters[pendingBattle] {
+								if f.id == fighter1 {
+									p1 = f
+								} else if f.id == fighter2 {
+									p2 = f
+								}
+							}
+							h.matches[pendingBattle] = &Match{
+								ID:      pendingBattle,
+								Player1: p1,
+								Player2: p2,
+								Roles:   roles,
+							}
+						}
+
+						var yourChar, oppChar Character
+						if client.id == fighter1 {
+							yourChar = roles.Player1
+							oppChar = roles.Player2
+						} else {
+							yourChar = roles.Player2
+							oppChar = roles.Player1
+						}
+						msg := MatchFoundMessage{
+							Type:              "match_found",
+							MatchID:           pendingBattle,
+							YourCharacter:     yourChar,
+							OpponentCharacter: oppChar,
+							Fighter1:          fighter1,
+							Fighter2:          fighter2,
+						}
+						msgBytes, _ := json.Marshal(msg)
+						safeWrite(client.send, msgBytes)
+					}
+				}
+
 				redisKey := "battle:" + pendingBattle + ":msgs"
 				messages, err := h.rdb.LRange(ctx, redisKey, 0, -1).Result()
 				if err == nil && len(messages) > 0 {
@@ -161,10 +214,8 @@ func (h *Hub) Run() {
 						"messages":  history,
 					})
 					
-					
 					safeWrite(client.send, historyMsg)
 				}
-				
 			}
 
 		// ── Unregister ────────────────────────────────────────────────────────
@@ -277,9 +328,27 @@ func (h *Hub) Run() {
 				h.spectators[battleID][msg.client] = true
 				h.rdb.SAdd(context.Background(), "battle:"+battleID+":spectators", msg.client.id)
 
-				// fetching the previous messages for the newly joined spectators
-
 				ctx := context.Background()
+
+				// Send roles to newly joined spectator
+				infoKey := "battle:" + battleID + ":info"
+				info, err := h.rdb.HGetAll(ctx, infoKey).Result()
+				if err == nil {
+					rolesJSON := info["roles"]
+					var roles MatchRoles
+					if rolesJSON != "" && json.Unmarshal([]byte(rolesJSON), &roles) == nil {
+						msgDto := MatchFoundMessage{
+							Type:              "match_found",
+							MatchID:           battleID,
+							YourCharacter:     roles.Player1,
+							OpponentCharacter: roles.Player2,
+						}
+						msgBytes, _ := json.Marshal(msgDto)
+						safeWrite(msg.client.send, msgBytes)
+					}
+				}
+
+				// fetching the previous messages for the newly joined spectators
 				redisKey := "battle:" + battleID + ":msgs"
 				messages, err := h.rdb.LRange(ctx, redisKey, 0, -1).Result()
 				
@@ -349,23 +418,26 @@ func (h *Hub) Run() {
 			switch base.Type {
 			case "match_found":
 				var payload struct {
-					Type     string `json:"type"`
-					BattleID string `json:"battle_id"`
-					Fighter1 string `json:"fighter1"`
-					Fighter2 string `json:"fighter2"`
+					Type     string     `json:"type"`
+					BattleID string     `json:"battle_id"`
+					Fighter1 string     `json:"fighter1"`
+					Fighter2 string     `json:"fighter2"`
+					Roles    MatchRoles `json:"roles"`
 				}
 				if err := json.Unmarshal(payloadBytes, &payload); err != nil {
 					continue
 				}
 
 				startedAt := time.Now()
+				rolesBytes, _ := json.Marshal(payload.Roles)
 
-				// Persist battle info in Redis (short TTL — we'll delete it ourselves)
+				// Persist battle info in Redis (including roles)
 				infoKey := "battle:" + payload.BattleID + ":info"
 				h.rdb.HSet(context.Background(), infoKey,
 					"fighter1", payload.Fighter1,
 					"fighter2", payload.Fighter2,
 					"started_at", fmt.Sprintf("%d", startedAt.Unix()),
+					"roles", string(rolesBytes),
 				)
 				h.rdb.SAdd(context.Background(), "battles:active", payload.BattleID)
 				h.rdb.Expire(context.Background(), infoKey, 24*time.Hour)
@@ -374,12 +446,55 @@ func (h *Hub) Run() {
 				if _, ok := h.fighters[payload.BattleID]; !ok {
 					h.fighters[payload.BattleID] = make(map[*Client]bool)
 				}
+				
+				var p1, p2 *Client
 				for _, fid := range []string{payload.Fighter1, payload.Fighter2} {
 					if fc, ok := h.clients[fid]; ok {
 						h.fighters[payload.BattleID][fc] = true
 						h.userBattles[fid] = payload.BattleID
-						safeWrite(fc.send, payloadBytes)
+						if fid == payload.Fighter1 {
+							p1 = fc
+						} else {
+							p2 = fc
+						}
 					}
+				}
+
+				// Create the Match struct and store in hub
+				match := &Match{
+					ID:      payload.BattleID,
+					Player1: p1,
+					Player2: p2,
+					Roles:   payload.Roles,
+				}
+				h.matches[payload.BattleID] = match
+
+				// Send MatchFoundMessage to players via WebSocket
+				// Player 1 gets roles.Player1 as YourCharacter, roles.Player2 as OpponentCharacter
+				// Player 2 gets roles.Player2 as YourCharacter, roles.Player1 as OpponentCharacter
+				if p1 != nil {
+					msg1 := MatchFoundMessage{
+						Type:              "match_found",
+						MatchID:           payload.BattleID,
+						YourCharacter:     payload.Roles.Player1,
+						OpponentCharacter: payload.Roles.Player2,
+						Fighter1:          payload.Fighter1,
+						Fighter2:          payload.Fighter2,
+					}
+					msgBytes1, _ := json.Marshal(msg1)
+					safeWrite(p1.send, msgBytes1)
+				}
+				if p2 != nil {
+					msg2 := MatchFoundMessage{
+						Type:              "match_found",
+						MatchID:           payload.BattleID,
+						YourCharacter:     payload.Roles.Player2,
+						OpponentCharacter: payload.Roles.Player1,
+						Fighter1:          payload.Fighter1,
+						Fighter2:          payload.Fighter2,
+					}
+					msgBytes2, _ := json.Marshal(msg2)
+					safeWrite(p2.send, msgBytes2)
 				}
 
 				// Start the hard 5-minute battle timer
@@ -543,6 +658,7 @@ func (h *Hub) endBattle(battleID string, reason string) {
 		delete(h.fighters, battleID)
 	}
 	delete(h.spectators, battleID)
+	delete(h.matches, battleID)
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
