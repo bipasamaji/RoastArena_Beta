@@ -13,7 +13,7 @@ const BotAlias = "RoastBot"
 
 // BotWaitSeconds is how long a solo queued user waits for a human opponent
 // before the matchmaker falls back to a bot match.
-const BotWaitSeconds float64 = 15
+const BotWaitSeconds float64 = 25
 
 // BotMaxMessages is the safety cap on how many messages the bot sends per battle.
 // Prevents runaway Gemini costs if a battle goes long.

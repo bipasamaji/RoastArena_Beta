@@ -129,7 +129,15 @@ func (m *Matchmaker) tick(ctx context.Context) {
 			}
 
 			waitSecs := now.Sub(a.joinedAt).Seconds()
-			searchRange := math.Min(InitialEloRange+waitSecs*EloExpandPerSec, MaxEloRange)
+			var searchRange float64
+			if waitSecs <= 10 {
+				searchRange = InitialEloRange
+			} else {
+				searchRange = InitialEloRange + (waitSecs-10)*EloExpandPerSec
+			}
+			if searchRange > MaxEloRange {
+				searchRange = MaxEloRange
+			}
 			forcedMatch := waitSecs >= MaxWaitSeconds
 
 			bestIdx := -1
