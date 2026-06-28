@@ -2,6 +2,8 @@ import { useEffect, useRef, useCallback } from "react";
 import { WS_BASE_URL } from "../services/api";
 import { getStoredAccessToken } from "../store";
 
+import type { Character } from "../types";
+
 export type WSMessageType =
   | "find_match"
   | "match_found"
@@ -16,6 +18,11 @@ export interface WSMessage {
   sender_id?: string;
   payload?: unknown;
   ts?: number;
+  matchId?: string;
+  yourCharacter?: Character;
+  opponentCharacter?: Character;
+  fighter1?: string;
+  fighter2?: string;
 }
 
 type MessageHandler = (msg: WSMessage) => void;

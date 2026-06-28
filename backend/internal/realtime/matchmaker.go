@@ -60,9 +60,11 @@ func (m *Matchmaker) Run() {
 func (m *Matchmaker) tick(ctx context.Context) {
 	// ── 1. Fetch all queued user IDs ──────────────────────────────────────────
 	userIDs, err := m.rdb.SMembers(ctx, "queue:waiting").Result()
-	if err != nil || len(userIDs) < 2 {
+	if err != nil || len(userIDs) < 1 {
 		return
 	}
+
+	fmt.Printf("[Matchmaker] tick: found %d users in queue: %v\n", len(userIDs), userIDs)
 
 	// ── 2. Stale-queue protection: only keep users who are actually online ────
 	onlineRaw, err := m.rdb.SMembers(ctx, "online:users").Result()
@@ -79,12 +81,12 @@ func (m *Matchmaker) tick(ctx context.Context) {
 			// User disconnected without cancelling — evict from queue
 			m.rdb.SRem(ctx, "queue:waiting", id)
 			m.rdb.Del(ctx, "queue:user:"+id)
-			fmt.Printf("[Matchmaker] evicted stale entry: %s\n", id)
+			fmt.Printf("[Matchmaker] evicted stale entry: %s (not present in online:users)\n", id)
 		} else {
 			activeIDs = append(activeIDs, id)
 		}
 	}
-	if len(activeIDs) < 2 {
+	if len(activeIDs) < 1 {
 		return
 	}
 
@@ -120,43 +122,97 @@ func (m *Matchmaker) tick(ctx context.Context) {
 	// O(n²) but the queue is always small in practice.
 	matched := make(map[string]bool, len(entries))
 
-	for i, a := range entries {
+	if len(entries) >= 2 {
+		for i, a := range entries {
+			if matched[a.userID] {
+				continue
+			}
+
+			waitSecs := now.Sub(a.joinedAt).Seconds()
+			var searchRange float64
+			if waitSecs <= 10 {
+				searchRange = InitialEloRange
+			} else {
+				searchRange = InitialEloRange + (waitSecs-10)*EloExpandPerSec
+			}
+			if searchRange > MaxEloRange {
+				searchRange = MaxEloRange
+			}
+			forcedMatch := waitSecs >= MaxWaitSeconds
+
+			bestIdx := -1
+			bestDiff := math.MaxFloat64
+
+			for j, b := range entries {
+				if j == i || matched[b.userID] {
+					continue
+				}
+				diff := math.Abs(float64(a.elo - b.elo))
+				if forcedMatch || diff <= searchRange {
+					if diff < bestDiff {
+						bestDiff = diff
+						bestIdx = j
+					}
+				}
+			}
+
+			if bestIdx >= 0 {
+				b := entries[bestIdx]
+				matched[a.userID] = true
+				matched[b.userID] = true
+				fmt.Printf("[Matchmaker] Matching human vs human: %s vs %s\n", a.userID, b.userID)
+				m.createMatch(ctx, a, b)
+			}
+		}
+	}
+
+	// ── 7. Fallback to bot match for long-waiting users ────────────────────────
+	for _, a := range entries {
 		if matched[a.userID] {
 			continue
 		}
-
 		waitSecs := now.Sub(a.joinedAt).Seconds()
-		searchRange := math.Min(InitialEloRange+waitSecs*EloExpandPerSec, MaxEloRange)
-		forcedMatch := waitSecs >= MaxWaitSeconds
-
-		bestIdx := -1
-		bestDiff := math.MaxFloat64
-
-		for j, b := range entries {
-			if j == i || matched[b.userID] {
-				continue
-			}
-			diff := math.Abs(float64(a.elo - b.elo))
-			if forcedMatch || diff <= searchRange {
-				if diff < bestDiff {
-					bestDiff = diff
-					bestIdx = j
-				}
-			}
-		}
-
-		if bestIdx >= 0 {
-			b := entries[bestIdx]
+		fmt.Printf("[Matchmaker] user %s has been waiting for %.1fs (threshold before bot fallback: %.1fs)\n", a.userID, waitSecs, BotWaitSeconds)
+		if waitSecs >= BotWaitSeconds {
 			matched[a.userID] = true
-			matched[b.userID] = true
-			m.createMatch(ctx, a, b)
+			fmt.Printf("[Matchmaker] threshold exceeded! Matching user %s with RoastBot.\n", a.userID)
+			m.createBotMatch(ctx, a)
 		}
 	}
 }
 
+// createBotMatch removes the human user from the queue and publishes match_found with RoastBot.
+func (m *Matchmaker) createBotMatch(ctx context.Context, human queueEntry) {
+	battleID := uuid.New().String()
+	roles := AssignRoles()
+
+	// Atomically remove human user from the queue
+	pipe := m.rdb.Pipeline()
+	pipe.SRem(ctx, "queue:waiting", human.userID)
+	pipe.Del(ctx, "queue:user:"+human.userID)
+	if _, err := pipe.Exec(ctx); err != nil {
+		fmt.Printf("[Matchmaker] failed to remove matched user from queue for bot match: %v\n", err)
+	}
+
+	payload := map[string]interface{}{
+		"type":      "match_found",
+		"battle_id": battleID,
+		"fighter1":  human.userID,
+		"fighter2":  BotUserID,
+		"roles":     roles,
+	}
+	data, _ := json.Marshal(payload)
+	m.rdb.Publish(ctx, "events:matchmaking", data)
+
+	fmt.Printf("[Matchmaker] bot match created: %s (ELO %d) vs %s (RoastBot) | battle=%s\n",
+		human.userID, human.elo, BotAlias, battleID)
+}
+
+
 // createMatch removes both users from the queue and publishes match_found.
 func (m *Matchmaker) createMatch(ctx context.Context, a, b queueEntry) {
 	battleID := uuid.New().String()
+	roles := AssignRoles()
 
 	// Atomically remove both users from the queue
 	pipe := m.rdb.Pipeline()
@@ -173,6 +229,7 @@ func (m *Matchmaker) createMatch(ctx context.Context, a, b queueEntry) {
 		"battle_id": battleID,
 		"fighter1":  a.userID,
 		"fighter2":  b.userID,
+		"roles":     roles,
 	}
 	data, _ := json.Marshal(payload)
 	m.rdb.Publish(ctx, "events:matchmaking", data)

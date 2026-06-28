@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math/rand"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/redis/go-redis/v9"
+	"google.golang.org/genai"
 )
 
 const (
@@ -30,6 +33,9 @@ type Hub struct {
 	// Reverse lookup: userID → battleID (set on match_found, cleared on cleanup)
 	userBattles map[string]string
 
+	// Active matches map
+	matches map[string]*Match
+
 	// Active battle timers (5-min hard limit)
 	battleTimers map[string]*time.Timer
 	// Per-battle ticker goroutine cancel functions
@@ -47,6 +53,7 @@ type Hub struct {
 	incoming    chan ClientMessage
 	validator   TokenValidator
 	redisEvents chan []byte
+	genaiClient *genai.Client
 
 	// timerEvents feeds timer-fired actions back into the main select loop
 	// safely (timers fire in their own goroutines, not the hub goroutine).
@@ -78,11 +85,17 @@ type TokenValidator func(token string) (userID string, err error)
 // ─── Constructor ──────────────────────────────────────────────────────────────
 
 func NewHub(validator TokenValidator, rdb *redis.Client) *Hub {
+	genaiClient, err := genai.NewClient(context.Background(), nil)
+	if err != nil {
+		fmt.Printf("[Hub] Failed to initialize genai client: %v\n", err)
+	}
+
 	return &Hub{
 		clients:           make(map[string]*Client),
 		fighters:          make(map[string]map[*Client]bool),
 		spectators:        make(map[string]map[*Client]bool),
 		userBattles:       make(map[string]string),
+		matches:           make(map[string]*Match),
 		battleTimers:      make(map[string]*time.Timer),
 		battleTickCancels: make(map[string]context.CancelFunc),
 		reconnectTimers:   make(map[string]*time.Timer),
@@ -94,6 +107,7 @@ func NewHub(validator TokenValidator, rdb *redis.Client) *Hub {
 		validator:         validator,
 		redisEvents:       make(chan []byte, 64),
 		timerEvents:       make(chan timerEvent, 16),
+		genaiClient:       genaiClient,
 	}
 }
 
@@ -146,6 +160,55 @@ func (h *Hub) Run() {
 				})
 				h.broadcastToBattle(pendingBattle, reconnMsg, nil)
 				ctx := context.Background()
+
+				// Send roles back to the reconnected fighter and restore match state in memory
+				infoKey := "battle:" + pendingBattle + ":info"
+				info, err := h.rdb.HGetAll(ctx, infoKey).Result()
+				if err == nil {
+					fighter1 := info["fighter1"]
+					fighter2 := info["fighter2"]
+					rolesJSON := info["roles"]
+
+					var roles MatchRoles
+					if rolesJSON != "" && json.Unmarshal([]byte(rolesJSON), &roles) == nil {
+						if h.matches[pendingBattle] == nil {
+							var p1, p2 *Client
+							for f := range h.fighters[pendingBattle] {
+								if f.id == fighter1 {
+									p1 = f
+								} else if f.id == fighter2 {
+									p2 = f
+								}
+							}
+							h.matches[pendingBattle] = &Match{
+								ID:      pendingBattle,
+								Player1: p1,
+								Player2: p2,
+								Roles:   roles,
+							}
+						}
+
+						var yourChar, oppChar Character
+						if client.id == fighter1 {
+							yourChar = roles.Player1
+							oppChar = roles.Player2
+						} else {
+							yourChar = roles.Player2
+							oppChar = roles.Player1
+						}
+						msg := MatchFoundMessage{
+							Type:              "match_found",
+							MatchID:           pendingBattle,
+							YourCharacter:     yourChar,
+							OpponentCharacter: oppChar,
+							Fighter1:          fighter1,
+							Fighter2:          fighter2,
+						}
+						msgBytes, _ := json.Marshal(msg)
+						safeWrite(client.send, msgBytes)
+					}
+				}
+
 				redisKey := "battle:" + pendingBattle + ":msgs"
 				messages, err := h.rdb.LRange(ctx, redisKey, 0, -1).Result()
 				if err == nil && len(messages) > 0 {
@@ -161,10 +224,8 @@ func (h *Hub) Run() {
 						"messages":  history,
 					})
 					
-					
 					safeWrite(client.send, historyMsg)
 				}
-				
 			}
 
 		// ── Unregister ────────────────────────────────────────────────────────
@@ -277,9 +338,27 @@ func (h *Hub) Run() {
 				h.spectators[battleID][msg.client] = true
 				h.rdb.SAdd(context.Background(), "battle:"+battleID+":spectators", msg.client.id)
 
-				// fetching the previous messages for the newly joined spectators
-
 				ctx := context.Background()
+
+				// Send roles to newly joined spectator
+				infoKey := "battle:" + battleID + ":info"
+				info, err := h.rdb.HGetAll(ctx, infoKey).Result()
+				if err == nil {
+					rolesJSON := info["roles"]
+					var roles MatchRoles
+					if rolesJSON != "" && json.Unmarshal([]byte(rolesJSON), &roles) == nil {
+						msgDto := MatchFoundMessage{
+							Type:              "match_found",
+							MatchID:           battleID,
+							YourCharacter:     roles.Player1,
+							OpponentCharacter: roles.Player2,
+						}
+						msgBytes, _ := json.Marshal(msgDto)
+						safeWrite(msg.client.send, msgBytes)
+					}
+				}
+
+				// fetching the previous messages for the newly joined spectators
 				redisKey := "battle:" + battleID + ":msgs"
 				messages, err := h.rdb.LRange(ctx, redisKey, 0, -1).Result()
 				
@@ -315,6 +394,16 @@ func (h *Hub) Run() {
 				h.rdb.Expire(context.Background(), redisKey, 24*time.Hour)
 				h.rdb.Publish(context.Background(), "battle:msg:"+battleID, data)
 
+				// Trigger bot response if this is a bot match
+				match, exists := h.matches[battleID]
+				if exists && (match.Player1 == nil || match.Player2 == nil) {
+					// Schedule bot response after a short delay (e.g. random 3-8 seconds)
+					delayRange := int64(BotResponseDelayMax - BotResponseDelayMin)
+					responseDelay := time.Duration(rand.Int63n(delayRange)) + BotResponseDelayMin
+					fmt.Printf("[Hub] Chat message received in bot match %s. Scheduling bot response in %v\n", battleID, responseDelay)
+					h.triggerBotResponse(battleID, responseDelay)
+				}
+
 			case "end_battle":
 				battleID := msg.message.BattleID
 				if fMap, ok := h.fighters[battleID]; !ok || !fMap[msg.client] {
@@ -349,23 +438,26 @@ func (h *Hub) Run() {
 			switch base.Type {
 			case "match_found":
 				var payload struct {
-					Type     string `json:"type"`
-					BattleID string `json:"battle_id"`
-					Fighter1 string `json:"fighter1"`
-					Fighter2 string `json:"fighter2"`
+					Type     string     `json:"type"`
+					BattleID string     `json:"battle_id"`
+					Fighter1 string     `json:"fighter1"`
+					Fighter2 string     `json:"fighter2"`
+					Roles    MatchRoles `json:"roles"`
 				}
 				if err := json.Unmarshal(payloadBytes, &payload); err != nil {
 					continue
 				}
 
 				startedAt := time.Now()
+				rolesBytes, _ := json.Marshal(payload.Roles)
 
-				// Persist battle info in Redis (short TTL — we'll delete it ourselves)
+				// Persist battle info in Redis (including roles)
 				infoKey := "battle:" + payload.BattleID + ":info"
 				h.rdb.HSet(context.Background(), infoKey,
 					"fighter1", payload.Fighter1,
 					"fighter2", payload.Fighter2,
 					"started_at", fmt.Sprintf("%d", startedAt.Unix()),
+					"roles", string(rolesBytes),
 				)
 				h.rdb.SAdd(context.Background(), "battles:active", payload.BattleID)
 				h.rdb.Expire(context.Background(), infoKey, 24*time.Hour)
@@ -374,12 +466,55 @@ func (h *Hub) Run() {
 				if _, ok := h.fighters[payload.BattleID]; !ok {
 					h.fighters[payload.BattleID] = make(map[*Client]bool)
 				}
+				
+				var p1, p2 *Client
 				for _, fid := range []string{payload.Fighter1, payload.Fighter2} {
 					if fc, ok := h.clients[fid]; ok {
 						h.fighters[payload.BattleID][fc] = true
 						h.userBattles[fid] = payload.BattleID
-						safeWrite(fc.send, payloadBytes)
+						if fid == payload.Fighter1 {
+							p1 = fc
+						} else {
+							p2 = fc
+						}
 					}
+				}
+
+				// Create the Match struct and store in hub
+				match := &Match{
+					ID:      payload.BattleID,
+					Player1: p1,
+					Player2: p2,
+					Roles:   payload.Roles,
+				}
+				h.matches[payload.BattleID] = match
+
+				// Send MatchFoundMessage to players via WebSocket
+				// Player 1 gets roles.Player1 as YourCharacter, roles.Player2 as OpponentCharacter
+				// Player 2 gets roles.Player2 as YourCharacter, roles.Player1 as OpponentCharacter
+				if p1 != nil {
+					msg1 := MatchFoundMessage{
+						Type:              "match_found",
+						MatchID:           payload.BattleID,
+						YourCharacter:     payload.Roles.Player1,
+						OpponentCharacter: payload.Roles.Player2,
+						Fighter1:          payload.Fighter1,
+						Fighter2:          payload.Fighter2,
+					}
+					msgBytes1, _ := json.Marshal(msg1)
+					safeWrite(p1.send, msgBytes1)
+				}
+				if p2 != nil {
+					msg2 := MatchFoundMessage{
+						Type:              "match_found",
+						MatchID:           payload.BattleID,
+						YourCharacter:     payload.Roles.Player2,
+						OpponentCharacter: payload.Roles.Player1,
+						Fighter1:          payload.Fighter1,
+						Fighter2:          payload.Fighter2,
+					}
+					msgBytes2, _ := json.Marshal(msg2)
+					safeWrite(p2.send, msgBytes2)
 				}
 
 				// Start the hard 5-minute battle timer
@@ -394,6 +529,16 @@ func (h *Hub) Run() {
 				h.mu.Unlock()
 
 				go h.runBattleTicker(tickCtx, battleID, startedAt)
+
+				// Trigger bot opening roast if this is a bot match
+				isBotMatch := payload.Fighter1 == BotUserID || payload.Fighter2 == BotUserID
+				fmt.Printf("[Hub] match_found received: battle=%s, fighter1=%s, fighter2=%s, isBotMatch=%v\n", payload.BattleID, payload.Fighter1, payload.Fighter2, isBotMatch)
+				if isBotMatch {
+					delayRange := int64(BotOpeningDelayMax - BotOpeningDelayMin)
+					openingDelay := time.Duration(rand.Int63n(delayRange)) + BotOpeningDelayMin
+					fmt.Printf("[Hub] Scheduling RoastBot opening roast in %v for battle %s\n", openingDelay, payload.BattleID)
+					h.triggerBotResponse(payload.BattleID, openingDelay)
+				}
 
 			case "chat":
 				chatMsg := WSMessage{}
@@ -543,6 +688,7 @@ func (h *Hub) endBattle(battleID string, reason string) {
 		delete(h.fighters, battleID)
 	}
 	delete(h.spectators, battleID)
+	delete(h.matches, battleID)
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -577,4 +723,170 @@ func safeWrite(ch chan []byte, msg []byte) bool {
 	default:
 		return false
 	}
+}
+
+// triggerBotResponse schedules or generates a response from the RoastBot.
+func (h *Hub) triggerBotResponse(battleID string, delay time.Duration) {
+	fmt.Printf("[Bot] triggerBotResponse queued for battle %s with delay %v\n", battleID, delay)
+	// We run it in a separate goroutine so it doesn't block the main event loop
+	go func() {
+		time.Sleep(delay)
+
+		ctx := context.Background()
+		infoKey := "battle:" + battleID + ":info"
+		info, err := h.rdb.HGetAll(ctx, infoKey).Result()
+		if err != nil || len(info) == 0 {
+			fmt.Printf("[Bot] Failed to retrieve info for battle %s or battle not found (err: %v, info len: %d)\n", battleID, err, len(info))
+			return
+		}
+
+		// Also check if battle is still in active set in Redis
+		if !h.rdb.SIsMember(ctx, "battles:active", battleID).Val() {
+			fmt.Printf("[Bot] Battle %s is no longer in active battles set in Redis\n", battleID)
+			return
+		}
+
+		fighter1 := info["fighter1"]
+		fighter2 := info["fighter2"]
+		rolesJSON := info["roles"]
+
+		var roles MatchRoles
+		if err := json.Unmarshal([]byte(rolesJSON), &roles); err != nil {
+			fmt.Printf("[Bot] Failed to parse roles for battle %s: %v\n", battleID, err)
+			return
+		}
+
+		// Identify which fighter is the bot
+		var myChar, oppChar Character
+		var myID, oppID string
+		if fighter1 == BotUserID {
+			myChar = roles.Player1
+			myID = fighter1
+			oppChar = roles.Player2
+			oppID = fighter2
+		} else if fighter2 == BotUserID {
+			myChar = roles.Player2
+			myID = fighter2
+			oppChar = roles.Player1
+			oppID = fighter1
+		} else {
+			fmt.Printf("[Bot] Neither fighter in battle %s is the RoastBot. F1: %s, F2: %s\n", battleID, fighter1, fighter2)
+			return
+		}
+
+		// 2. Fetch transcript from Redis
+		msgsKey := "battle:" + battleID + ":msgs"
+		rawMsgs, err := h.rdb.LRange(ctx, msgsKey, 0, -1).Result()
+		if err != nil {
+			fmt.Printf("[Bot] Failed to fetch messages from Redis for battle %s: %v\n", battleID, err)
+			return
+		}
+
+		// Count bot messages to enforce safety limit
+		botMsgCount := 0
+		var sb strings.Builder
+		for _, raw := range rawMsgs {
+			var m WSMessage
+			if err := json.Unmarshal([]byte(raw), &m); err == nil {
+				if m.SenderID == BotUserID {
+					botMsgCount++
+				}
+				senderName := "Opponent"
+				if m.SenderID == myID {
+					senderName = myChar.Name
+				} else if m.SenderID == oppID {
+					senderName = oppChar.Name
+				}
+				content := strings.TrimSpace(string(m.Payload))
+				content = strings.Trim(content, "\"")
+				sb.WriteString(fmt.Sprintf("%s: %s\n", senderName, content))
+			}
+		}
+
+		if botMsgCount >= BotMaxMessages {
+			fmt.Printf("[Bot] Safety limit reached (%d messages) for battle %s\n", BotMaxMessages, battleID)
+			return
+		}
+
+		// 3. Construct prompt
+		var prompt strings.Builder
+		prompt.WriteString(fmt.Sprintf(
+			`You are playing a real-time roast battle game.
+You are roasting on behalf of the character: %q
+Description: %s
+Your Roast Traits to channel: %v
+
+Your opponent is playing as the character: %q
+Description: %s
+Their Roast Traits (you can attack these): %v
+
+Task:
+Generate a single, short, witty, and savage roast message to send to your opponent.
+Rules:
+- Your response must be in-character. Channel your traits and persona.
+- Keep it concise (1-2 sentences), punchy, and suited for a real-time chat room.
+- Direct the roast at your opponent's character and traits.
+- Respond with ONLY the roast text itself. No meta-commentary, no explanation, no quotes around the roast.
+
+`,
+			myChar.Name, myChar.Description, myChar.RoastTraits,
+			oppChar.Name, oppChar.Description, oppChar.RoastTraits,
+		))
+
+		transcript := sb.String()
+		if len(transcript) > 0 {
+			prompt.WriteString(fmt.Sprintf("Chat transcript so far:\n%s\n\nBased on the chat history, reply to the last message and keep the battle going.", transcript))
+		} else {
+			prompt.WriteString("You are starting the battle! Fire the opening roast.")
+		}
+
+		// 4. Generate content from Gemini
+		if h.genaiClient == nil {
+			fmt.Println("[Bot] genai client is nil, cannot generate response")
+			return
+		}
+
+		fmt.Printf("[Bot] Requesting Gemini generation for battle %s using model %s...\n", battleID, GeminiModel)
+		result, err := h.genaiClient.Models.GenerateContent(
+			ctx,
+			GeminiModel,
+			genai.Text(prompt.String()),
+			nil,
+		)
+		if err != nil {
+			fmt.Printf("[Bot] Gemini API error in battle %s: %v\n", battleID, err)
+			return
+		}
+
+		generatedRoast := strings.TrimSpace(result.Text())
+		generatedRoast = strings.Trim(generatedRoast, "\"")
+		generatedRoast = strings.Trim(generatedRoast, "'")
+		generatedRoast = strings.TrimSpace(generatedRoast)
+
+		if generatedRoast == "" {
+			fmt.Printf("[Bot] Gemini returned empty response for battle %s\n", battleID)
+			return
+		}
+
+		// 5. Send/publish the chat message
+		chatMsg := WSMessage{
+			Type:      "chat",
+			BattleID:  battleID,
+			SenderID:  BotUserID,
+			Payload:   json.RawMessage(fmt.Sprintf("%q", generatedRoast)),
+			Timestamp: time.Now().UnixMilli(),
+		}
+
+		data, err := json.Marshal(chatMsg)
+		if err != nil {
+			fmt.Printf("[Bot] Failed to marshal bot message: %v\n", err)
+			return
+		}
+
+		h.rdb.RPush(ctx, msgsKey, data)
+		h.rdb.Expire(ctx, msgsKey, 24*time.Hour)
+		h.rdb.Publish(ctx, "battle:msg:"+battleID, data)
+
+		fmt.Printf("[Bot] Sent message in battle %s: %q (total bot messages: %d)\n", battleID, generatedRoast, botMsgCount+1)
+	}()
 }

@@ -63,6 +63,17 @@ func (a *Archiver) processBattle(ctx context.Context, battleID string) {
 	startedAt := time.Unix(startedAtUnix, 0)
 	endedAt := time.Now()
 
+	rolesRaw := info["roles"]
+	var roles MatchRoles
+	if rolesRaw != "" {
+		_ = json.Unmarshal([]byte(rolesRaw), &roles)
+	}
+
+	var rolesVal *string
+	if rolesRaw != "" {
+		rolesVal = &rolesRaw
+	}
+
 	// ── 2. Fetch and parse messages ────────────────────────────────────────────
 	rawMsgs, err := a.rdb.LRange(ctx, msgsKey, 0, -1).Result()
 	if err != nil {
@@ -79,7 +90,7 @@ func (a *Archiver) processBattle(ctx context.Context, battleID string) {
 	}
 
 	// ── 3. Judge decides the winner ────────────────────────────────────────────
-	winnerID, err := a.judge.Decide(ctx, fighter1, fighter2, messages)
+	winnerID, err := a.judge.Decide(ctx, fighter1, fighter2, roles, messages)
 	if err != nil {
 		fmt.Printf("[Archiver] judge error for battle %s: %v\n", battleID, err)
 		return
@@ -139,10 +150,10 @@ func (a *Archiver) processBattle(ctx context.Context, battleID string) {
 	defer tx.Rollback(ctx) // no-op after a successful Commit
 
 	_, err = tx.Exec(ctx, `
-		INSERT INTO battles (id, player1_id, player2_id, winner_id, p1_elo_before, p2_elo_before, elo_delta, started_at, ended_at, status)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'completed')
+		INSERT INTO battles (id, player1_id, player2_id, winner_id, p1_elo_before, p2_elo_before, elo_delta, started_at, ended_at, status, roles)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'completed', $10)
 		ON CONFLICT (id) DO NOTHING
-	`, battleID, fighter1, fighter2, winnerID, p1EloB, p2EloB, eloDelta, startedAt, endedAt)
+	`, battleID, fighter1, fighter2, winnerID, p1EloB, p2EloB, eloDelta, startedAt, endedAt, rolesVal)
 	if err != nil {
 		fmt.Printf("[Archiver] failed to insert battle %s: %v\n", battleID, err)
 		return

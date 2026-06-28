@@ -9,6 +9,12 @@ export interface User {
   score: number;
 }
 
+export interface Character {
+  name: string;
+  description: string;
+  roastTraits: string[];
+}
+
 export interface Battle {
   id: string;
   player1: User;

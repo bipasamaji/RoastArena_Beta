@@ -23,6 +23,7 @@ import {
   type ReactNode,
 } from "react";
 import { WS_BASE_URL, ensureAccessToken } from "../services/api";
+import type { Character } from "../types";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -53,6 +54,11 @@ export interface WSMessage {
   remaining?: number;          // battle_tick
   reconnect_deadline?: number; // opponent_disconnected (unix ms)
   messages?: WSMessage[];      // chat_history
+  matchId?: string;
+  yourCharacter?: Character;
+  opponentCharacter?: Character;
+  fighter1?: string;
+  fighter2?: string;
 }
 
 type MessageHandler = (msg: WSMessage) => void;

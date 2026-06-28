@@ -2,10 +2,11 @@ import { useEffect, useCallback, useState, useRef } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import { Swords, X } from "lucide-react";
 import { useWS } from "../../../app/WSContext";
+import type { Character } from "../../../types";
 
 interface Props {
   onCancel: () => void;
-  onMatchFound: (battleId: string) => void;
+  onMatchFound: (battleId: string, yourCharacter?: Character, opponentCharacter?: Character) => void;
 }
 
 function AnimatedDots() {
@@ -52,11 +53,13 @@ export function MatchmakingScreen({ onCancel, onMatchFound }: Props) {
   useEffect(() => {
     return subscribe((msg) => {
       if (msg.type === "match_found") {
-        const bid = (msg.battle_id ?? "") as string;
+        const bid = (msg.matchId || msg.battle_id || "") as string;
+        const yourChar = msg.yourCharacter;
+        const oppChar = msg.opponentCharacter;
         setBattleId(bid);
         setStatus("found");
         setFlashVisible(true);
-        setTimeout(() => onMatchFoundRef.current(bid), 1200);
+        setTimeout(() => onMatchFoundRef.current(bid, yourChar, oppChar), 1200);
       }
     });
   }, [subscribe]);

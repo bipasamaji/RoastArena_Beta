@@ -26,3 +26,4 @@ func NewPool(ctx context.Context, connStr string) (*pgxpool.Pool, error) {
 
 	return pool, nil
 }
+
