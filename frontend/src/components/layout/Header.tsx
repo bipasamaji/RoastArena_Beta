@@ -103,12 +103,13 @@ export function Header() {
 
           {/* Profile Icon added here */}
           {isLoggedIn && (
-            <Link 
-              to="/dashboard" 
-              className="flex items-center justify-center w-10 h-10 rounded-full bg-gradient-to-br from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 border border-blue-400/30 shadow-lg transition-transform hover:scale-105 active:scale-95"
+           <Link
+              to="/dashboard"
+              className="flex items-center justify-center w-10 h-10 rounded-full border border-orange-400/40 shadow-lg transition-transform hover:scale-105 active:scale-95"
+              style={{ background: "#f97316" }}
               title="Profile"
             >
-              <User strokeWidth={2.5} className="w-5 h-5 text-white" />
+              <User strokeWidth={2.5} className="w-5 h-5 text-black/90" />
             </Link>
           )}
         </div>

@@ -4,7 +4,7 @@ import { ThumbsUp, ThumbsDown, Send, Smile, Clock, WifiOff } from "lucide-react"
 import { useWS, type WSMessage } from "../../../app/WSContext";
 import { getStoredAccessToken } from "../../../store";
 import { ROUTES } from "../../../app/config";
-import { getMe, getLiveBattles } from "../../../services/api";
+import { getMe } from "../../../services/api";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 type MsgType = "opponent" | "user" | "spectator";
@@ -251,6 +251,17 @@ function InputBar({ onSend, disabled }: { onSend: (text: string) => void; disabl
           style={{ background: canSend ? "linear-gradient(135deg, #dc2626, #ea580c)" : "rgba(255,255,255,0.05)", border: "none", color: canSend ? "#fff" : "#374151", boxShadow: canSend ? "0 0 18px rgba(234,88,12,0.5)" : "none", cursor: canSend ? "pointer" : "not-allowed" }}>
           <Send size={14} />
         </button>
+        <button
+          onClick={() => navigate(ROUTES.HOME)}
+          className="flex items-center gap-2 px-2.5 py-1.5 rounded-xl shrink-0 transition-all hover:scale-105"
+          style={{
+            background: "rgba(255,255,255,0.04)",
+            border: "1px solid rgba(255,255,255,0.08)",
+            color: "#9ca3af",
+          }}
+>
+          <span style={{ fontSize: 14 }}>←</span>
+        </button>
       </div>
     </div>
   );
@@ -282,6 +293,18 @@ export function ChatRoom({ battleId, isSpectator = false }: ChatRoomProps) {
       disconnect("chat unmount");
     };
   }, [connect, disconnect]);
+
+  useEffect(() => {
+    let mounted = true;
+    getMe()
+      .then((me) => {
+        if (mounted && me?.alias) setMyAlias(me.alias);
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, []);
 
   // Auto-scroll to bottom on new messages
   useEffect(() => {
