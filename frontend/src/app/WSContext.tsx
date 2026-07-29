@@ -43,7 +43,8 @@ export type WSMessageType =
   | "battle_tick"
   | "opponent_disconnected"
   | "opponent_reconnected"
-  | "chat_history";
+  | "chat_history"
+  | "battle_result";
 
 export interface WSMessage {
   type: WSMessageType | string;
@@ -59,6 +60,14 @@ export interface WSMessage {
   opponentCharacter?: Character;
   fighter1?: string;
   fighter2?: string;
+  // battle_result — published once the archiver's AI judge has decided a winner
+  winner_id?: string;
+  loser_id?: string;
+  winner_elo_before?: number;
+  winner_elo_after?: number;
+  loser_elo_before?: number;
+  loser_elo_after?: number;
+  elo_delta?: number;
 }
 
 type MessageHandler = (msg: WSMessage) => void;

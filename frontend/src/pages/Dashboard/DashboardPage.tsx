@@ -1,307 +1,145 @@
-import React, { useState, useEffect } from "react";
-import { ProfileHeader } from "./components/ProfileHeader";
-import { StatCard } from "./components/StatCard";
-import { GridBackground } from "../../features/home";
+import { useEffect, useState, type ReactNode } from "react";
+import { useNavigate } from "react-router";
 import { Header } from "../../components/layout/Header";
+import { getMe, type UserProfile } from "../../services/api";
+import { ROUTES } from "../../app/config";
+import { RA_COLORS, RA_FONTS, RA_DOT_BG, withAlpha } from "../../app/theme";
 
-// Matches backend User.go properties
-interface UserProfile {
-  id: string;
-  alias: string;
-  elo: number;
-  wins: number;
-  losses: number;
-  totalBattles: number;
-  winStreak: number;
-  title: string;
-  verified: boolean;
-  createdAt: string;
+function initial(name: string) {
+  return name.trim().charAt(0).toUpperCase() || "?";
 }
 
 export default function DashboardPage() {
+  const navigate = useNavigate();
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    setTimeout(() => {
-      setProfile({
-        id: "d9b2d63d-a233-4123-8478-3a1ec2eeebbb",
-        alias: "RoastMaster99",
-        elo: 1450,
-        wins: 42,
-        losses: 15,
-        totalBattles: 57,
-        winStreak: 4,
-        title: "Savage Roaster",
-        verified: true,
-        createdAt: "2023-11-20T10:00:00Z",
-      });
-      setLoading(false);
-    }, 500);
+    getMe()
+      .then(setProfile)
+      .catch((e) => setError((e as Error).message))
+      .finally(() => setLoading(false));
   }, []);
 
+  const shell = (content: ReactNode) => (
+    <div style={{ minHeight: "100vh", background: RA_COLORS.bg, position: "relative", overflow: "hidden", color: RA_COLORS.cream, fontFamily: RA_FONTS.body }}>
+      <div style={RA_DOT_BG} />
+      <div style={{ position: "absolute", top: "-10%", right: "-8%", width: 520, height: 520, borderRadius: "50%", background: `radial-gradient(circle, ${withAlpha(RA_COLORS.purple, 0.3)}, transparent 70%)`, pointerEvents: "none" }} />
+      <Header />
+      <main style={{ position: "relative", zIndex: 2, maxWidth: 1000, margin: "0 auto", padding: "148px 40px 80px" }}>{content}</main>
+    </div>
+  );
+
   if (loading) {
-    return (
-      <div className="flex items-center justify-center min-h-screen bg-black">
-        <div className="text-white text-xl animate-pulse">Loading profile...</div>
+    return shell(
+      <div style={{ textAlign: "center", padding: "48px 0", color: RA_COLORS.creamFaint, fontFamily: RA_FONTS.mono, fontSize: 12, letterSpacing: "0.1em" }}>
+        LOADING PROFILE…
       </div>
     );
   }
 
-  if (!profile) return null;
+  if (error || !profile) {
+    return shell(
+      <div style={{ textAlign: "center", padding: "48px 0", color: RA_COLORS.creamFaint }}>
+        <p>Failed to load your profile.</p>
+        {error && <p style={{ fontSize: 12, marginTop: 4, color: RA_COLORS.creamFainter }}>{error}</p>}
+      </div>
+    );
+  }
 
-  const winRate =
-    profile.totalBattles > 0
-      ? ((profile.wins / profile.totalBattles) * 100).toFixed(1)
-      : "0.0";
+  const winRate = profile.total_battles > 0 ? ((profile.wins / profile.total_battles) * 100).toFixed(1) : "0.0";
+  const joinDate = new Date(profile.created_at).toLocaleDateString("en-US", { month: "numeric", day: "numeric", year: "numeric" });
 
-  const joinDate = new Date(profile.createdAt).toLocaleDateString("en-US", {
-    month: "numeric",
-    day: "numeric",
-    year: "numeric",
-  });
+  const statCards = [
+    { label: "CURRENT ELO", value: profile.elo.toLocaleString(), color: RA_COLORS.lime, shadow: RA_COLORS.lime },
+    { label: "WIN STREAK", value: `🔥 ${profile.win_streak}`, color: RA_COLORS.pink, shadow: RA_COLORS.pink },
+    { label: "WIN RATE", value: `${winRate}%`, color: RA_COLORS.purple, shadow: RA_COLORS.purple },
+    { label: "TOTAL BATTLES", value: String(profile.total_battles), color: RA_COLORS.cream, shadow: RA_COLORS.cream },
+  ];
 
-  return (
-    <div className="min-h-screen bg-black text-white overflow-hidden relative">
-      <GridBackground />
-      <Header />
-
-      {/* Ambient glow — bottom-left warm orb */}
+  return shell(
+    <>
+      {/* Profile header */}
       <div
-        className="pointer-events-none absolute -left-40 top-20 h-[500px] w-[500px] rounded-full blur-3xl"
         style={{
-          background:
-            "radial-gradient(circle, rgba(180,50,10,0.28), transparent 70%)",
+          display: "flex", alignItems: "center", justifyContent: "space-between", gap: 20,
+          border: `4px solid ${RA_COLORS.cream}`, borderRadius: 18, background: RA_COLORS.bgCard,
+          padding: "22px 28px", boxShadow: `7px 7px 0 ${withAlpha(RA_COLORS.pink, 0.6)}`, marginBottom: 26, flexWrap: "wrap",
         }}
-      />
-
-      <main className="relative z-10 pt-28 pb-20 px-6">
-        <div className="max-w-4xl mx-auto space-y-6">
-
-          {/* ── Profile Header Card ── */}
-          <div
-            className="relative flex items-center justify-between gap-6 p-7 rounded-2xl border border-white/10 overflow-hidden"
-            style={{ background: "rgba(20,12,8,0.85)" }}
-          >
-            {/* top orange accent line */}
-            <div
-              className="absolute top-0 left-0 right-0 h-[2px]"
-              style={{
-                background:
-                  "linear-gradient(90deg, #f97316 0%, #dc2626 60%, transparent 100%)",
-              }}
-            />
-
-            {/* Left: avatar + info */}
-            <div className="flex items-center gap-5">
-              {/* Avatar */}
-              <div className="relative shrink-0">
-                <div
-                  className="w-16 h-16 rounded-full flex items-center justify-center text-2xl font-black text-white"
-                  style={{
-                    background:
-                      "linear-gradient(135deg, #f97316 0%, #c2410c 100%)",
-                    boxShadow: "0 0 0 2px rgba(249,115,22,0.35)",
-                  }}
-                >
-                  {profile.alias.charAt(0).toUpperCase()}
-                </div>
-              </div>
-
-              {/* Name + meta */}
-              <div className="flex flex-col gap-2">
-                <div className="flex items-center gap-2">
-                  <span className="text-2xl font-bold tracking-tight">
-                    {profile.alias}
-                  </span>
-                  {profile.verified && (
-                    <div
-                      className="w-5 h-5 rounded-full flex items-center justify-center"
-                      style={{ background: "#3b82f6" }}
-                    >
-                      <svg
-                        width="10"
-                        height="10"
-                        viewBox="0 0 10 10"
-                        fill="none"
-                      >
-                        <path
-                          d="M2 5l2 2 4-4"
-                          stroke="#fff"
-                          strokeWidth="1.5"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        />
-                      </svg>
-                    </div>
-                  )}
-                </div>
-                <div className="flex items-center gap-3 flex-wrap">
-                  <span
-                    className="px-3 py-1 rounded-full text-xs font-semibold"
-                    style={{
-                      background: "rgba(249,115,22,0.12)",
-                      border: "0.5px solid rgba(249,115,22,0.35)",
-                      color: "#fb923c",
-                    }}
-                  >
-                    🏆 {profile.title}
-                  </span>
-                  <span className="text-sm text-white/40">
-                    Member since {joinDate}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            {/* Right: Find Match button */}
-            <button
-              className="shrink-0 px-6 py-2.5 rounded-xl text-sm font-semibold text-white transition-colors hover:bg-white/20"
-              style={{
-                background: "rgba(255,255,255,0.08)",
-                border: "1px solid rgba(255,255,255,0.18)",
-              }}
-            >
-              Find Match
-            </button>
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: 18 }}>
+          <div style={{
+            width: 64, height: 64, borderRadius: "50%", border: `4px solid ${RA_COLORS.cream}`, background: RA_COLORS.lime,
+            display: "flex", alignItems: "center", justifyContent: "center", fontFamily: RA_FONTS.display, fontSize: 22,
+            color: RA_COLORS.bg, flexShrink: 0,
+          }}>
+            {initial(profile.alias)}
           </div>
-
-          {/* ── Stat Cards ── */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-            {/* ELO — highlighted */}
-            <div
-              className="relative flex flex-col gap-3 p-5 rounded-xl overflow-hidden"
-              style={{
-                background: "rgba(20,12,8,0.85)",
-                border: "1px solid rgba(249,115,22,0.45)",
-              }}
-            >
-              <div
-                className="absolute top-0 left-0 right-0 h-[2px]"
-                style={{
-                  background:
-                    "linear-gradient(90deg, #f97316, #dc2626, transparent)",
-                }}
-              />
-              <span className="text-[10px] font-bold tracking-widest text-white/40 uppercase">
-                Current ELO
-              </span>
-              <span
-                className="text-3xl font-bold"
-                style={{ color: "#f97316" }}
-              >
-                {profile.elo}
-              </span>
-            </div>
-
-            {[
-              { label: "Win Streak", value: `🔥 ${profile.winStreak}` },
-              { label: "Win Rate", value: `${winRate}%` },
-              { label: "Total Battles", value: String(profile.totalBattles) },
-            ].map(({ label, value }) => (
-              <div
-                key={label}
-                className="flex flex-col gap-3 p-5 rounded-xl"
-                style={{
-                  background: "rgba(20,12,8,0.85)",
-                  border: "1px solid rgba(255,255,255,0.08)",
-                }}
-              >
-                <span className="text-[10px] font-bold tracking-widest text-white/40 uppercase">
-                  {label}
-                </span>
-                <span className="text-3xl font-bold text-white">{value}</span>
-              </div>
-            ))}
-          </div>
-
-          {/* ── Battle History Overview ── */}
-          <div
-            className="relative p-7 rounded-2xl border border-white/10 overflow-hidden"
-            style={{ background: "rgba(20,12,8,0.85)" }}
-          >
-            {/* top orange accent line */}
-            <div
-              className="absolute top-0 left-0 right-0 h-[2px]"
-              style={{
-                background:
-                  "linear-gradient(90deg, #f97316 0%, #dc2626 50%, transparent 100%)",
-              }}
-            />
-
-            <h2 className="text-xl font-bold text-white mb-6 flex items-center gap-2">
-              🔥 Battle History Overview
-            </h2>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {/* Wins */}
-              <div
-                className="flex flex-col gap-2 p-6 rounded-xl"
-                style={{
-                  background: "rgba(22,163,74,0.07)",
-                  border: "1px solid rgba(22,163,74,0.22)",
-                }}
-              >
-                <span
-                  className="text-xs font-bold tracking-widest uppercase"
-                  style={{ color: "rgba(74,222,128,0.7)" }}
-                >
-                  Total Wins
-                </span>
-                <span
-                  className="text-5xl font-black"
-                  style={{ color: "#4ade80" }}
-                >
-                  {profile.wins}
-                </span>
-              </div>
-
-              {/* Losses */}
-              <div
-                className="flex flex-col gap-2 p-6 rounded-xl"
-                style={{
-                  background: "rgba(220,38,38,0.07)",
-                  border: "1px solid rgba(220,38,38,0.22)",
-                }}
-              >
-                <span
-                  className="text-xs font-bold tracking-widest uppercase"
-                  style={{ color: "rgba(248,113,113,0.7)" }}
-                >
-                  Total Losses
-                </span>
-                <span
-                  className="text-5xl font-black"
-                  style={{ color: "#f87171" }}
-                >
-                  {profile.losses}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* ── Win Rate Bar — separate section ── */}
           <div>
-            <div className="flex items-center justify-between text-sm text-white/50 mb-2">
-              <span>Overall win rate</span>
-              <span style={{ color: "#f97316" }}>{winRate}%</span>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, fontFamily: RA_FONTS.display, fontSize: 20 }}>
+              {profile.alias}
+              {profile.verified && <span style={{ color: RA_COLORS.purple, fontSize: 16 }} title="Verified">✔</span>}
             </div>
-            <div
-              className="h-2 rounded-full overflow-hidden"
-              style={{ background: "rgba(255,255,255,0.1)" }}
-            >
-              <div
-                className="h-full rounded-full"
-                style={{
-                  width: `${winRate}%`,
-                  background: "linear-gradient(90deg, #f97316, #ef4444)",
-                }}
-              />
+            <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 8, flexWrap: "wrap" }}>
+              <span style={{
+                padding: "5px 12px", borderRadius: 999, border: `2px solid ${RA_COLORS.lime}`, color: RA_COLORS.lime,
+                fontFamily: RA_FONTS.mono, fontWeight: 700, fontSize: 11,
+              }}>
+                🏆 {profile.title || "ROASTER"}
+              </span>
+              <span style={{ fontSize: 12.5, color: RA_COLORS.creamFaint }}>Member since {joinDate}</span>
             </div>
           </div>
-
         </div>
-      </main>
-    </div>
+
+        <button
+          onClick={() => navigate(ROUTES.MATCHMAKING)}
+          style={{
+            padding: "14px 24px", borderRadius: 12, border: `3px solid ${RA_COLORS.cream}`, cursor: "pointer",
+            fontFamily: RA_FONTS.display, fontSize: 13.5, color: RA_COLORS.cream, background: RA_COLORS.pink,
+            boxShadow: `4px 4px 0 ${RA_COLORS.lime}`, flexShrink: 0,
+          }}
+        >
+          FIND MATCH
+        </button>
+      </div>
+
+      {/* Stat cards */}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: 16, marginBottom: 26 }}>
+        {statCards.map((s) => (
+          <div key={s.label} style={{ border: `3px solid ${withAlpha(RA_COLORS.cream, 0.4)}`, borderRadius: 14, background: RA_COLORS.bgCard, padding: 18, boxShadow: `5px 5px 0 ${withAlpha(s.shadow, 0.6)}` }}>
+            <div style={{ fontFamily: RA_FONTS.mono, fontSize: 10.5, fontWeight: 700, color: RA_COLORS.creamFaint, letterSpacing: "0.4px", marginBottom: 10 }}>
+              {s.label}
+            </div>
+            <div style={{ fontFamily: RA_FONTS.display, fontSize: 26, color: s.color }}>{s.value}</div>
+          </div>
+        ))}
+      </div>
+
+      {/* Battle history */}
+      <div style={{ border: `4px solid ${RA_COLORS.cream}`, borderRadius: 18, background: RA_COLORS.bgCard, padding: "24px 26px", boxShadow: `7px 7px 0 ${withAlpha(RA_COLORS.purple, 0.6)}` }}>
+        <div style={{ fontFamily: RA_FONTS.display, fontSize: 18, marginBottom: 18 }}>🔥 BATTLE HISTORY</div>
+
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, marginBottom: 22 }}>
+          <div style={{ border: `2.5px solid ${withAlpha(RA_COLORS.lime, 0.5)}`, borderRadius: 12, background: withAlpha(RA_COLORS.lime, 0.1), padding: "16px 18px" }}>
+            <div style={{ fontFamily: RA_FONTS.mono, fontSize: 10.5, fontWeight: 700, color: RA_COLORS.lime, marginBottom: 6 }}>TOTAL WINS</div>
+            <div style={{ fontFamily: RA_FONTS.display, fontSize: 30, color: RA_COLORS.lime }}>{profile.wins}</div>
+          </div>
+          <div style={{ border: `2.5px solid ${withAlpha(RA_COLORS.pink, 0.5)}`, borderRadius: 12, background: withAlpha(RA_COLORS.pink, 0.1), padding: "16px 18px" }}>
+            <div style={{ fontFamily: RA_FONTS.mono, fontSize: 10.5, fontWeight: 700, color: RA_COLORS.pink, marginBottom: 6 }}>TOTAL LOSSES</div>
+            <div style={{ fontFamily: RA_FONTS.display, fontSize: 30, color: RA_COLORS.pink }}>{profile.losses}</div>
+          </div>
+        </div>
+
+        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13, fontWeight: 700, marginBottom: 8 }}>
+          <span style={{ color: RA_COLORS.creamDim }}>Overall win rate</span>
+          <span style={{ color: RA_COLORS.lime, fontFamily: RA_FONTS.display, fontSize: 14 }}>{winRate}%</span>
+        </div>
+        <div style={{ height: 14, borderRadius: 999, border: `2.5px solid ${withAlpha(RA_COLORS.cream, 0.4)}`, background: RA_COLORS.bgDark, overflow: "hidden" }}>
+          <div style={{ width: `${winRate}%`, height: "100%", background: `linear-gradient(90deg, ${RA_COLORS.pink}, ${RA_COLORS.lime})` }} />
+        </div>
+      </div>
+    </>
   );
 }

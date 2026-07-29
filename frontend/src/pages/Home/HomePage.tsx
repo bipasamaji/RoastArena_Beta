@@ -1,28 +1,37 @@
 import { useState, useEffect } from "react";
-import { motion } from "motion/react";
-import { Flame, Play } from "lucide-react";
+import { useNavigate, useSearchParams } from "react-router";
 import { Header } from "../../components/layout/Header";
-import { BattleCard, GridBackground, FloatingReactions } from "../../features/home";
 import AuthPage from "../Auth/AuthPage";
 import { persistAccessToken, getStoredAccessToken } from "../../store";
-import { getArenaStats, type ArenaStats } from "../../services/api";
-import { useNavigate } from "react-router";
+import { getArenaStats, getLiveBattles, type ArenaStats, type LiveBattle } from "../../services/api";
+import { ROUTES } from "../../app/config";
+import { RA_COLORS, RA_FONTS, RA_DOT_BG, withAlpha } from "../../app/theme";
+
+const STEPS = [
+  { n: "01", icon: "⚔️", title: "CLASH", body: "Trade bars with a real opponent. Timer runs, no takebacks.", chip: RA_COLORS.lime, rot: -1 },
+  { n: "02", icon: "⚖️", title: "JUDGE", body: "The AI Judge scores the transcript for wit, timing and pure heat. Zero bias.", chip: RA_COLORS.purple, rot: 1.2 },
+  { n: "03", icon: "👑", title: "CROWN", body: "Sharpest tongue takes the ELO, the clout, and a leaderboard spot.", chip: RA_COLORS.pink, rot: -0.8 },
+];
+
+const SAMPLE_BARS = [
+  { align: "flex-start" as const, side: "opp" as const, line: "\"your GPA has more L's than your rap sheet.\"", stats: "💀 x312  🔥 x89" },
+  { align: "flex-end" as const, side: "you" as const, line: "\"bold words from someone still buffering.\"", stats: "💀 x504  🔥 x201" },
+];
 
 export default function HomePage() {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [showAuth, setShowAuth] = useState(false);
   const [arenaStats, setArenaStats] = useState<ArenaStats | null>(null);
+  const [liveBattles, setLiveBattles] = useState<LiveBattle[]>([]);
 
   useEffect(() => {
-    getArenaStats()
-      .then(setArenaStats)
-      .catch(() => {/* fall through to null — shows placeholders */});
+    getArenaStats().then(setArenaStats).catch(() => {});
+    getLiveBattles().then((res) => setLiveBattles(res.battles ?? [])).catch(() => {});
   }, []);
 
   useEffect(() => {
     const url = new URL(window.location.href);
-
-    // backend can return either accessToken or token in query
     const tokenFromQuery = url.searchParams.get("accessToken") ?? url.searchParams.get("token");
     const authError = url.searchParams.get("error");
     const authProvider = url.searchParams.get("auth_provider");
@@ -35,145 +44,244 @@ export default function HomePage() {
       window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
       return;
     }
-
     if (authError && authProvider === "google") {
-      // optional: show toast/modal error here
       url.searchParams.delete("error");
       url.searchParams.delete("auth_provider");
       window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
     }
   }, []);
 
-  return (
-    <div className="min-h-screen bg-black text-white overflow-hidden relative">
-      {/* Auth Modal */}
-      <AuthPage isOpen={showAuth} onClose={() => setShowAuth(false)} />
-      {/* Background */}
-      <GridBackground />
+  // Bounced here by RequireAuth (or the header's Battle button) while logged
+  // out — open the login modal straight away so the redirect explains itself
+  // instead of silently dropping them on the landing page. Driven off
+  // searchParams (not a mount-only effect) so it also fires when the user is
+  // already sitting on this page and clicks Battle.
+  useEffect(() => {
+    if (searchParams.get("auth") !== "1") return;
+    setShowAuth(true);
+    const next = new URLSearchParams(searchParams);
+    next.delete("auth");
+    setSearchParams(next, { replace: true });
+  }, [searchParams, setSearchParams]);
 
-      {/* Header */}
+  const handleThrowRoast = () => {
+    if (getStoredAccessToken()) {
+      navigate(ROUTES.MATCHMAKING);
+    } else {
+      setShowAuth(true);
+    }
+  };
+
+  const featuredBattle = liveBattles[0];
+
+  const statStubs = [
+    { value: arenaStats ? String(arenaStats.live_battles) : "—", label: "BATTLES LIVE NOW", color: RA_COLORS.pink, rot: -1.2 },
+    { value: arenaStats ? arenaStats.online_users.toLocaleString() : "—", label: "ROASTERS ONLINE", color: RA_COLORS.purple, rot: 0.8 },
+    { value: arenaStats ? arenaStats.total_spectators.toLocaleString() : "—", label: "LIVE SPECTATORS", color: RA_COLORS.lime, rot: -0.6 },
+  ];
+
+  return (
+    <div style={{ minHeight: "100vh", background: RA_COLORS.bg, position: "relative", overflow: "hidden", color: RA_COLORS.cream, fontFamily: RA_FONTS.body }}>
+      <AuthPage isOpen={showAuth} onClose={() => setShowAuth(false)} />
+
+      <div style={RA_DOT_BG} />
+      <div style={{ position: "absolute", top: "-10%", right: "-8%", width: 520, height: 520, borderRadius: "50%", background: `radial-gradient(circle, ${withAlpha(RA_COLORS.purple, 0.35)}, transparent 70%)`, pointerEvents: "none" }} />
+      <div style={{ position: "absolute", bottom: "-15%", left: "-10%", width: 600, height: 600, borderRadius: "50%", background: `radial-gradient(circle, ${withAlpha(RA_COLORS.pink, 0.25)}, transparent 70%)`, pointerEvents: "none" }} />
+
       <Header />
 
-      {/* Floating effects */}
-      <FloatingReactions />
+      <main style={{ position: "relative", zIndex: 2, maxWidth: 1200, margin: "0 auto", padding: "132px 40px 20px", textAlign: "center" }}>
+        <div
+          style={{
+            display: "inline-flex", alignItems: "center", gap: 8, padding: "8px 18px", borderRadius: 999,
+            border: "3px solid oklch(0.97 0.015 90 / 0.4)", background: RA_COLORS.bgCardAlt,
+            fontFamily: RA_FONTS.mono, fontSize: 12.5, fontWeight: 700, color: RA_COLORS.lime,
+            transform: "rotate(-2deg)", marginBottom: 28,
+          }}
+        >
+          🔥 SZN 1 · NO CAP, NO MERCY
+        </div>
 
-      {/* Main content */}
-      <main className="relative z-10 pt-32 pb-16 px-6">
-        <div className="max-w-7xl mx-auto">
-          <div className="grid lg:grid-cols-2 gap-16 items-center">
-            {/* Left side - Hero text */}
-            <motion.div
-              initial={{ opacity: 0, x: -50 }}
-              animate={{ opacity: 1, x: 0 }}
-              transition={{ duration: 0.8 }}
-              className="space-y-8"
-            >
-              {/* Headline */}
-              <div className="space-y-4">
-                <motion.h1
-                  initial={{ opacity: 0, y: 20 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.8, delay: 0.2 }}
-                  className="text-6xl md:text-7xl lg:text-8xl font-bold tracking-tight"
-                >
-                  <span className="block bg-gradient-to-r from-white via-white to-white/80 bg-clip-text text-transparent">
-                    ENTER THE
-                  </span>
-                  <span className="block bg-gradient-to-r from-red-500 via-orange-500 to-red-500 bg-clip-text text-transparent">
-                    ARENA
-                  </span>
-                </motion.h1>
+        <h1 style={{ fontFamily: RA_FONTS.display, fontSize: "clamp(46px, 7vw, 96px)", lineHeight: 1.02, letterSpacing: 0.5, margin: "0 0 22px" }}>
+          <span style={{ display: "inline-block", color: RA_COLORS.lime, WebkitTextStroke: `3px ${RA_COLORS.cream}`, textShadow: `6px 6px 0 ${RA_COLORS.pink}`, transform: "rotate(-1.5deg)" }}>
+            GET COOKED.
+          </span>
+          <br />
+          <span style={{ display: "inline-block", color: RA_COLORS.pink, WebkitTextStroke: `3px ${RA_COLORS.cream}`, textShadow: `6px 6px 0 ${RA_COLORS.purple}`, transform: "rotate(1deg)", marginTop: 6 }}>
+            OR COOK BACK.
+          </span>
+        </h1>
 
-                <motion.p
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  transition={{ duration: 0.8, delay: 0.4 }}
-                  className="text-2xl text-white/60 font-light tracking-wide"
-                >
-                  Words only. No consequences.
-                </motion.p>
-              </div>
+        <p style={{ fontSize: 18, lineHeight: 1.55, color: RA_COLORS.creamDim, maxWidth: 560, margin: "0 auto 34px", fontWeight: 500 }}>
+          Real opponent. Bars in real time. An AI Judge that does not know you and does not care about your feelings.
+        </p>
 
-              {/* CTAs */}
-              <motion.div
-                initial={{ opacity: 0, y: 20 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.8, delay: 0.6 }}
-                className="flex flex-col sm:flex-row gap-4"
-              >
-                {/* Primary button */}
-                <motion.button
-                  whileHover={{ scale: 1.05 }}
-                  whileTap={{ scale: 0.95 }}
-                  onClick={() => {
-                    if (getStoredAccessToken()) {
-                      navigate("/matchmaking");
-                    } else {
-                      setShowAuth(true);
-                    }
-                  }}
-                  className="group relative px-8 py-4 bg-gradient-to-r from-red-500 via-orange-500 to-red-500 rounded-xl font-bold shadow-2xl shadow-orange-500/50 hover:shadow-orange-500/70 transition-shadow"
-                >
-                  <span className="flex items-center justify-center gap-2">
-                    <Flame className="w-5 h-5" />
-                    Start a Roast
-                  </span>
-                  <div className="absolute inset-0 bg-gradient-to-r from-red-500 via-orange-500 to-red-500 rounded-xl blur-xl opacity-50 group-hover:opacity-75 transition-opacity -z-10"></div>
-                </motion.button>
-
-                {/* Secondary button */}
-                <motion.button
-                  whileHover={{ scale: 1.05 }}
-                  whileTap={{ scale: 0.95 }}
-                  onClick={() => navigate("/live")}
-                  className="group relative px-8 py-4 bg-black/60 backdrop-blur-md border border-white/20 rounded-xl font-medium hover:border-white/40 transition-colors"
-                >
-                  <span className="flex items-center justify-center gap-2">
-                    <Play className="w-5 h-5" />
-                    Watch Live Battles
-                  </span>
-                </motion.button>
-              </motion.div>
-
-              {/* Stats */}
-              <motion.div
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                transition={{ duration: 0.8, delay: 0.8 }}
-                className="flex gap-8 pt-8"
-              >
-                <div>
-                  <div className="text-3xl font-bold bg-gradient-to-r from-red-500 to-orange-500 bg-clip-text text-transparent">
-                    {arenaStats ? arenaStats.live_battles : "—"}
-                  </div>
-                  <div className="text-sm text-white/50">Battles happening now</div>
-                </div>
-                <div>
-                  <div className="text-3xl font-bold bg-gradient-to-r from-orange-500 to-red-500 bg-clip-text text-transparent">
-                    {arenaStats ? arenaStats.online_users.toLocaleString() : "—"}
-                  </div>
-                  <div className="text-sm text-white/50">Players online</div>
-                </div>
-                <div>
-                  <div className="text-3xl font-bold bg-gradient-to-r from-purple-500 to-pink-500 bg-clip-text text-transparent">
-                    {arenaStats ? arenaStats.total_spectators.toLocaleString() : "—"}
-                  </div>
-                  <div className="text-sm text-white/50">Live spectators</div>
-                </div>
-              </motion.div>
-
-            </motion.div>
-
-            {/* Right side - Battle card */}
-            <div className="flex items-center justify-center">
-              <BattleCard />
-            </div>
-          </div>
+        <div style={{ display: "flex", gap: 16, justifyContent: "center", marginBottom: 20, flexWrap: "wrap" }}>
+          <button
+            onClick={handleThrowRoast}
+            style={{
+              padding: "18px 30px", borderRadius: 14, border: `4px solid ${RA_COLORS.cream}`, cursor: "pointer",
+              fontFamily: RA_FONTS.display, fontSize: 15, whiteSpace: "nowrap", color: RA_COLORS.cream,
+              background: RA_COLORS.pink, boxShadow: `7px 7px 0 ${RA_COLORS.purple}`,
+            }}
+          >
+            🔥 THROW A ROAST
+          </button>
+          <button
+            onClick={() => navigate(ROUTES.LIVE)}
+            style={{
+              padding: "18px 30px", borderRadius: 14, border: `4px solid ${RA_COLORS.cream}`, cursor: "pointer",
+              fontFamily: RA_FONTS.display, fontSize: 15, whiteSpace: "nowrap", color: RA_COLORS.cream,
+              background: RA_COLORS.purple, boxShadow: `7px 7px 0 ${RA_COLORS.pink}`,
+            }}
+          >
+            👀 WATCH LIVE
+          </button>
         </div>
       </main>
 
-      {/* Bottom gradient */}
-      <div className="fixed bottom-0 left-0 right-0 h-32 bg-gradient-to-t from-black to-transparent pointer-events-none"></div>
+      {/* marquee */}
+      <div
+        style={{
+          position: "relative", zIndex: 2, background: RA_COLORS.bgDark, borderTop: "4px solid oklch(0.97 0.015 90 / 0.25)",
+          borderBottom: "4px solid oklch(0.97 0.015 90 / 0.25)", padding: "12px 0", overflow: "hidden",
+          transform: "rotate(-1deg)", margin: "24px 0 44px",
+        }}
+      >
+        <div className="ra-marquee" style={{ display: "flex", width: "max-content" }}>
+          {[0, 1].map((i) => (
+            <span key={i} style={{ fontFamily: RA_FONTS.mono, fontWeight: 700, fontSize: 15, color: RA_COLORS.lime, paddingRight: 40, whiteSpace: "nowrap" }}>
+              💀 YOU GOT COOKED &nbsp;•&nbsp; 🔥 RATIO'D &nbsp;•&nbsp; ⚖ AI JUDGE HAS SPOKEN &nbsp;•&nbsp; 🩹 SEND HELP &nbsp;•&nbsp; 👑 CROWNED &nbsp;•&nbsp;
+              💀 YOU GOT COOKED &nbsp;•&nbsp; 🔥 RATIO'D &nbsp;•&nbsp; ⚖ AI JUDGE HAS SPOKEN &nbsp;•&nbsp; 🩹 SEND HELP &nbsp;•&nbsp; 👑 CROWNED &nbsp;•&nbsp;
+            </span>
+          ))}
+        </div>
+      </div>
+
+      {/* live battle ticket — real data, honest fallback when nothing is live */}
+      <section style={{ position: "relative", zIndex: 2, maxWidth: 640, margin: "0 auto 56px", padding: "0 24px" }}>
+        <div style={{ position: "relative", border: `4px solid ${RA_COLORS.cream}`, borderRadius: 20, background: RA_COLORS.bgCard, boxShadow: `9px 9px 0 ${RA_COLORS.pink}`, transform: "rotate(-1deg)", overflow: "hidden" }}>
+          <div style={{ background: RA_COLORS.purple, borderBottom: `4px solid ${RA_COLORS.cream}`, padding: "12px 22px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+            <span style={{ fontFamily: RA_FONTS.mono, fontWeight: 700, fontSize: 13, color: RA_COLORS.cream }}>
+              🔥 {arenaStats ? `${arenaStats.live_battles} BATTLES LIVE` : "ARENA STATUS"}
+            </span>
+            {featuredBattle && (
+              <span style={{ fontFamily: RA_FONTS.display, fontSize: 12, color: RA_COLORS.cream, WebkitTextStroke: `1px ${RA_COLORS.bg}` }}>LIVE NOW</span>
+            )}
+          </div>
+
+          <div style={{ padding: "26px 26px 22px" }}>
+            {featuredBattle ? (
+              <>
+                <p style={{ fontSize: 14.5, color: RA_COLORS.creamDim, marginBottom: 18, fontWeight: 500 }}>
+                  A battle is underway right now, with{" "}
+                  <span style={{ color: RA_COLORS.lime, fontWeight: 700 }}>{featuredBattle.spectators.toLocaleString()}</span>{" "}
+                  {featuredBattle.spectators === 1 ? "spectator" : "spectators"} already watching.
+                </p>
+                <button
+                  onClick={() => navigate(`${ROUTES.BATTLE}?battle_id=${featuredBattle.battle_id}&spectate=true`)}
+                  style={{
+                    display: "block", boxSizing: "border-box", textAlign: "center", width: "100%", padding: 16,
+                    border: `4px solid ${RA_COLORS.cream}`, borderRadius: 12, cursor: "pointer", fontFamily: RA_FONTS.display,
+                    fontSize: 15, color: RA_COLORS.cream, background: RA_COLORS.pink, boxShadow: `5px 5px 0 ${RA_COLORS.lime}`,
+                  }}
+                >
+                  JOIN AS SPECTATOR →
+                </button>
+              </>
+            ) : (
+              <>
+                <p style={{ fontSize: 14.5, color: RA_COLORS.creamDim, marginBottom: 18, fontWeight: 500 }}>
+                  No battles live right now — be the one that starts the next one.
+                </p>
+                <button
+                  onClick={handleThrowRoast}
+                  style={{
+                    display: "block", boxSizing: "border-box", textAlign: "center", width: "100%", padding: 16,
+                    border: `4px solid ${RA_COLORS.cream}`, borderRadius: 12, cursor: "pointer", fontFamily: RA_FONTS.display,
+                    fontSize: 15, color: RA_COLORS.cream, background: RA_COLORS.pink, boxShadow: `5px 5px 0 ${RA_COLORS.lime}`,
+                  }}
+                >
+                  START THE NEXT BATTLE →
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* what went down: illustrative sample bars */}
+      <section style={{ position: "relative", zIndex: 2, maxWidth: 900, margin: "0 auto 60px", padding: "0 24px" }}>
+        <div style={{ fontFamily: RA_FONTS.display, fontSize: 26, textAlign: "center", marginBottom: 30, transform: "rotate(-1deg)", color: RA_COLORS.cream }}>
+          WHAT WENT DOWN 👇
+        </div>
+        <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+          {SAMPLE_BARS.map((bar, i) => (
+            <div key={i} style={{ alignSelf: bar.align, maxWidth: "70%" }}>
+              <div
+                style={{
+                  border: "3px solid oklch(0.97 0.015 90 / 0.5)",
+                  borderRadius: bar.side === "you" ? "18px 18px 4px 18px" : "18px 18px 18px 4px",
+                  background: bar.side === "you" ? RA_COLORS.pink : RA_COLORS.bgCard,
+                  color: bar.side === "you" ? RA_COLORS.bg : "oklch(0.95 0.01 90)",
+                  padding: "14px 20px",
+                  boxShadow: `5px 5px 0 ${withAlpha(bar.side === "you" ? RA_COLORS.purple : RA_COLORS.lime, 0.6)}`,
+                  transform: `rotate(${i % 2 === 0 ? -0.6 : 0.6}deg)`,
+                  fontWeight: 600, fontSize: 15.5,
+                }}
+              >
+                {bar.line}
+              </div>
+              <div style={{ marginTop: 6, marginLeft: bar.side === "you" ? 0 : 12, marginRight: bar.side === "you" ? 12 : 0, textAlign: bar.align === "flex-end" ? "right" : "left", fontFamily: RA_FONTS.mono, fontSize: 12.5, fontWeight: 700, color: RA_COLORS.creamFaint }}>
+                {bar.stats}
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* how it works */}
+      <section style={{ position: "relative", zIndex: 2, maxWidth: 1200, margin: "0 auto", padding: "0 40px 60px" }}>
+        <div style={{ fontFamily: RA_FONTS.display, fontSize: 30, textAlign: "center", marginBottom: 34, color: RA_COLORS.cream }}>
+          HOW THE ARENA WORKS
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 22 }}>
+          {STEPS.map((step) => (
+            <div
+              key={step.n}
+              style={{
+                border: "3px solid oklch(0.97 0.015 90 / 0.35)", borderRadius: 16, background: RA_COLORS.bgCard,
+                padding: 24, boxShadow: `6px 6px 0 ${withAlpha(step.chip, 0.7)}`, transform: `rotate(${step.rot}deg)`,
+              }}
+            >
+              <div style={{ width: 50, height: 50, borderRadius: 12, border: `3px solid ${RA_COLORS.cream}`, background: step.chip, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 24, marginBottom: 16 }}>
+                {step.icon}
+              </div>
+              <div style={{ fontFamily: RA_FONTS.display, fontSize: 18, marginBottom: 8, color: RA_COLORS.cream }}>{step.n}. {step.title}</div>
+              <div style={{ fontSize: 14.5, lineHeight: 1.55, fontWeight: 500, color: RA_COLORS.creamDim }}>{step.body}</div>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* real stat stubs */}
+      <section style={{ position: "relative", zIndex: 2, maxWidth: 1000, margin: "0 auto", padding: "0 40px 80px", display: "flex", gap: 20, flexWrap: "wrap", justifyContent: "center" }}>
+        {statStubs.map((s) => (
+          <div key={s.label} style={{ flex: 1, minWidth: 200, border: "3px solid oklch(0.97 0.015 90 / 0.35)", borderRadius: 14, background: RA_COLORS.bgCard, boxShadow: `6px 6px 0 ${withAlpha(s.color, 0.7)}`, overflow: "hidden", transform: `rotate(${s.rot}deg)` }}>
+            <div style={{ padding: 18, textAlign: "center" }}>
+              <div style={{ fontFamily: RA_FONTS.display, fontSize: 28, color: s.color }}>{s.value}</div>
+            </div>
+            <div style={{ borderTop: "3px dashed oklch(0.97 0.015 90 / 0.35)", padding: 10, textAlign: "center", fontFamily: RA_FONTS.mono, fontWeight: 700, fontSize: 11.5, letterSpacing: 0.3, color: RA_COLORS.creamDim }}>
+              {s.label}
+            </div>
+          </div>
+        ))}
+      </section>
+
+      <style>{`
+        @keyframes ra-marquee { from { transform: translateX(0); } to { transform: translateX(-50%); } }
+        .ra-marquee { animation: ra-marquee 18s linear infinite; }
+      `}</style>
     </div>
   );
 }

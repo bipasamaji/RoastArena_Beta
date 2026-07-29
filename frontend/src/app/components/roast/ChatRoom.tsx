@@ -1,11 +1,12 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useNavigate } from "react-router";
-import { ThumbsUp, ThumbsDown, Send, Smile, Clock, WifiOff, ClipboardCheck } from "lucide-react";
+import { ThumbsUp, ThumbsDown, Send, Smile, Clock, WifiOff, ClipboardCheck, ArrowLeft } from "lucide-react";
 import { useWS, type WSMessage } from "../../../app/WSContext";
 import { getStoredAccessToken } from "../../../store";
 import { ROUTES } from "../../../app/config";
 import { getMe } from "../../../services/api";
 import type { Character } from "../../../types";
+import { RA_COLORS, RA_FONTS, withAlpha } from "../../../app/theme";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 type MsgType = "opponent" | "user" | "spectator";
@@ -21,9 +22,48 @@ interface Message {
   reactions: Reaction[];
   votes: { up: number; down: number };
 }
+
+// Fired once, immediately, the moment battle_ended/battle_timeout arrives —
+// deliberately does NOT wait for the AI judge's verdict. The judge call +
+// DB write (battle_result) can take an unpredictable number of seconds, and
+// this component is about to be unmounted by the parent once the battle is
+// over; waiting here and then handing off a merged payload meant losing any
+// battle_result that arrived after the hand-off, since nothing was left
+// subscribed to hear it. BattlePage owns listening for battle_result itself
+// (see BattlePage.tsx) precisely because it outlives ChatRoom.
+export interface BattleEndPayload {
+  reason: "battle_timeout" | "battle_ended";
+  // Viewer context — WinnerScreen needs this to render "did I win" and to
+  // show real aliases/characters instead of raw UUIDs.
+  myId: string;
+  myAlias: string;
+  opponentAlias: string;
+  yourCharacter: Character | null;
+  opponentCharacter: Character | null;
+  isSpectator: boolean;
+  // Needed to correctly attribute myAlias/opponentAlias to winner/loser when
+  // isSpectator is true — for spectators, myAlias always means "fighter1's
+  // name" (see backend Hub.spectate), not "my own", since a spectator isn't
+  // one of the two fighters.
+  fighter1Id: string;
+  fighter2Id: string;
+}
+
+// The AI judge's verdict — published separately (and later) as battle_result.
+export interface BattleResultData {
+  winnerId: string;
+  loserId: string;
+  winnerEloBefore: number;
+  winnerEloAfter: number;
+  loserEloBefore: number;
+  loserEloAfter: number;
+  eloDelta: number;
+}
+
 interface ChatRoomProps {
   battleId: string;
   isSpectator?: boolean;
+  onBattleEnd?: (result: BattleEndPayload) => void;
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -38,7 +78,10 @@ const QUICK_ROASTS = [
   "I've seen better burns on ice 🧊",
   "Talking to you is like buffering at 1% 📡",
 ];
-const BATTLE_DURATION = 300; // seconds
+// Matches the backend's Hub.BattleDuration (backend/internal/realtime/hub.go)
+// — this is just the starting value for the local countdown; the first
+// battle_tick from the server corrects it if they ever drift apart.
+const BATTLE_DURATION = 60; // seconds
 
 function getMyUserId(): string {
   try {
@@ -114,8 +157,8 @@ function ReactionPills({ reactions, votes, align }: {
     <button key={key} onClick={onClick}
       className="flex items-center gap-1 px-2.5 py-1 rounded-full transition-all hover:scale-105 active:scale-95"
       style={{
-        background: active ? "rgba(249,115,22,0.18)" : "rgba(255,255,255,0.07)",
-        border: active ? "1px solid rgba(249,115,22,0.35)" : "1px solid rgba(255,255,255,0.09)",
+        background: active ? withAlpha(RA_COLORS.pink, 0.18) : "oklch(0.97 0.015 90 / 0.07)",
+        border: active ? `1px solid ${withAlpha(RA_COLORS.pink, 0.4)}` : "1px solid oklch(0.97 0.015 90 / 0.09)",
         cursor: "pointer",
       }}
     >{children}</button>
@@ -124,19 +167,19 @@ function ReactionPills({ reactions, votes, align }: {
   return (
     <div className={`flex items-center gap-1.5 mt-2 flex-wrap ${align === "right" ? "justify-end" : "justify-start"}`}>
       {localReactions.map(r => pill(
-        <><span style={{ fontSize: 12 }}>{r.emoji}</span><span style={{ color: "#9ca3af", fontSize: 11 }}>{r.count}</span></>,
+        <><span style={{ fontSize: 12 }}>{r.emoji}</span><span style={{ color: RA_COLORS.creamFaint, fontSize: 11 }}>{r.count}</span></>,
         false,
         () => setLocalReactions(p => p.map(x => x.emoji === r.emoji ? { ...x, count: x.count + 1 } : x)),
         `react-${r.emoji}`
       ))}
       {pill(
-        <><ThumbsUp size={10} style={{ color: votedUp ? "#f97316" : "#6b7280" }} /><span style={{ color: votedUp ? "#f97316" : "#9ca3af", fontSize: 11 }}>{localVotes.up}</span></>,
+        <><ThumbsUp size={10} style={{ color: votedUp ? RA_COLORS.lime : RA_COLORS.creamFainter }} /><span style={{ color: votedUp ? RA_COLORS.lime : RA_COLORS.creamFaint, fontSize: 11 }}>{localVotes.up}</span></>,
         votedUp,
         () => { if (!votedUp) { setLocalVotes(v => ({ ...v, up: v.up + 1 })); setVotedUp(true); } },
         "vote-up"
       )}
       {pill(
-        <><ThumbsDown size={10} style={{ color: votedDown ? "#ef4444" : "#6b7280" }} /><span style={{ color: votedDown ? "#ef4444" : "#9ca3af", fontSize: 11 }}>{localVotes.down}</span></>,
+        <><ThumbsDown size={10} style={{ color: votedDown ? RA_COLORS.pink : RA_COLORS.creamFainter }} /><span style={{ color: votedDown ? RA_COLORS.pink : RA_COLORS.creamFaint, fontSize: 11 }}>{localVotes.down}</span></>,
         votedDown,
         () => { if (!votedDown) { setLocalVotes(v => ({ ...v, down: v.down + 1 })); setVotedDown(true); } },
         "vote-down"
@@ -154,51 +197,50 @@ function MsgBubble({ msg }: { msg: Message }) {
     return (
       <div className="flex items-start gap-2.5 py-2 px-1 animate-fade-in">
         <div className="w-8 h-8 rounded-full flex items-center justify-center text-sm shrink-0 mt-0.5"
-          style={{ background: "rgba(255,255,255,0.07)", border: "1px solid rgba(255,255,255,0.09)" }}>
+          style={{ background: "oklch(0.97 0.015 90 / 0.07)", border: "1px solid oklch(0.97 0.015 90 / 0.09)" }}>
           {msg.avatar}
         </div>
         <div>
           <div className="flex items-baseline gap-2 mb-0.5">
-            <span style={{ color: "#6b7280", fontSize: 12, fontWeight: 600 }}>{msg.username}</span>
-            <span style={{ color: "#374151", fontSize: 10 }}>{msg.timestamp}</span>
+            <span style={{ color: RA_COLORS.creamFainter, fontSize: 12, fontWeight: 600 }}>{msg.username}</span>
+            <span style={{ color: "oklch(0.4 0.02 90)", fontSize: 10 }}>{msg.timestamp}</span>
           </div>
-          <p style={{ color: "#6b7280", fontSize: 13, lineHeight: 1.45 }}>{msg.content}</p>
+          <p style={{ color: RA_COLORS.creamFainter, fontSize: 13, lineHeight: 1.45 }}>{msg.content}</p>
         </div>
       </div>
     );
   }
 
-  const accent = isUser ? "#f97316" : "#ef4444";
-  const bubbleBg = isUser
-    ? "linear-gradient(145deg, rgba(120,40,10,0.55), rgba(80,20,5,0.45))"
-    : "linear-gradient(145deg, rgba(80,15,10,0.55), rgba(50,10,8,0.45))";
+  const accent = isUser ? RA_COLORS.pink : RA_COLORS.purple;
+  const bubbleBg = isUser ? withAlpha(RA_COLORS.pink, 0.16) : RA_COLORS.bgCard;
 
   return (
     <div className={`flex ${isUser ? "flex-row-reverse" : "flex-row"} items-end gap-3 mb-1 animate-fade-in`}>
       <div className="w-11 h-11 rounded-full flex items-center justify-center text-xl shrink-0 mb-1"
         style={{
-          background: isUser ? "radial-gradient(circle at 35% 35%, #c2410c, #7c2d12)" : "radial-gradient(circle at 35% 35%, #b91c1c, #7f1d1d)",
-          boxShadow: `0 2px 12px ${accent}30`, border: `2px solid ${accent}40`,
+          background: isUser ? RA_COLORS.pink : RA_COLORS.purple,
+          boxShadow: `0 2px 12px ${withAlpha(accent, 0.3)}`, border: `2px solid ${RA_COLORS.cream}`,
         }}>
         {msg.avatar}
       </div>
       <div className={`flex flex-col ${isUser ? "items-end" : "items-start"} max-w-[72%] min-w-0`}>
         <div className={`flex items-center gap-2 mb-1.5 ${isUser ? "flex-row-reverse" : ""}`}>
-          <span style={{ color: "#4b5563", fontSize: 11 }}>{msg.timestamp}</span>
+          <span style={{ color: RA_COLORS.creamFainter, fontSize: 11 }}>{msg.timestamp}</span>
           {msg.badge && (
             <span className="px-2 py-0.5 rounded"
-              style={{ background: "rgba(249,115,22,0.12)", border: "1px solid rgba(249,115,22,0.25)", color: "#fb923c", fontSize: 10, fontWeight: 600 }}>
+              style={{ background: withAlpha(RA_COLORS.lime, 0.12), border: `1px solid ${withAlpha(RA_COLORS.lime, 0.3)}`, color: RA_COLORS.lime, fontSize: 10, fontWeight: 600 }}>
               {msg.badge}
             </span>
           )}
           <span style={{ color: accent, fontSize: 13, fontWeight: 700 }}>{msg.username}</span>
         </div>
-        <div className="px-4 py-3 rounded-2xl"
+        <div className="px-4 py-3"
           style={{
-            background: bubbleBg, border: `1px solid ${accent}22`, backdropFilter: "blur(16px)",
+            background: bubbleBg, border: `3px solid ${withAlpha(RA_COLORS.cream, 0.5)}`,
             borderRadius: isUser ? "18px 18px 4px 18px" : "18px 18px 18px 4px",
+            boxShadow: `4px 4px 0 ${withAlpha(accent, 0.5)}`,
           }}>
-          <p style={{ color: "#e5e7eb", fontSize: 14, lineHeight: 1.6 }}>{msg.content}</p>
+          <p style={{ color: "oklch(0.95 0.01 90)", fontSize: 14, lineHeight: 1.6, fontWeight: 500 }}>{msg.content}</p>
         </div>
         <ReactionPills reactions={msg.reactions} votes={msg.votes} align={isUser ? "right" : "left"} />
       </div>
@@ -211,15 +253,15 @@ function TypingDots({ username, side }: { username: string; side: "left" | "righ
   return (
     <div className={`flex ${side === "right" ? "flex-row-reverse" : "flex-row"} items-center gap-3 mb-3 animate-fade-in`}>
       <div className="w-11 h-11 rounded-full flex items-center justify-center text-xl shrink-0"
-        style={{ background: side === "left" ? "radial-gradient(circle at 35% 35%, #b91c1c, #7f1d1d)" : "radial-gradient(circle at 35% 35%, #c2410c, #7c2d12)" }}>
+        style={{ background: side === "left" ? RA_COLORS.purple : RA_COLORS.pink }}>
         {side === "left" ? "🔥" : "⚡"}
       </div>
       <div className="flex items-center gap-1 px-4 py-2.5 rounded-2xl"
-        style={{ background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.08)" }}>
-        <span style={{ color: "#6b7280", fontSize: 12, marginRight: 6 }}>{username} is typing</span>
+        style={{ background: "oklch(0.97 0.015 90 / 0.05)", border: "1px solid oklch(0.97 0.015 90 / 0.08)" }}>
+        <span style={{ color: RA_COLORS.creamFainter, fontSize: 12, marginRight: 6 }}>{username} is typing</span>
         {[0, 1, 2].map(i => (
           <div key={i} className="rounded-full"
-            style={{ width: 4, height: 4, background: "#f97316", animation: `typing-bounce 1s ease-in-out ${i * 0.18}s infinite` }} />
+            style={{ width: 4, height: 4, background: RA_COLORS.pink, animation: `typing-bounce 1s ease-in-out ${i * 0.18}s infinite` }} />
         ))}
       </div>
     </div>
@@ -247,68 +289,68 @@ function InputBar({ onSend, disabled }: { onSend: (text: string) => void; disabl
     <div className="relative">
       {showRoasts && (
         <div className="absolute bottom-full left-0 right-0 mb-2 rounded-2xl p-3 z-50"
-          style={{ background: "#1c1512", border: "1px solid rgba(220,38,38,0.2)", boxShadow: "0 -12px 40px rgba(0,0,0,0.6)" }}>
-          <p style={{ color: "#4b5563", fontSize: 10, letterSpacing: "0.08em", marginBottom: 10, fontWeight: 600 }}>QUICK ROASTS</p>
+          style={{ background: RA_COLORS.bgDark, border: `1px solid ${withAlpha(RA_COLORS.pink, 0.2)}`, boxShadow: "0 -12px 40px rgba(0,0,0,0.6)" }}>
+          <p style={{ color: RA_COLORS.creamFainter, fontSize: 10, letterSpacing: "0.08em", marginBottom: 10, fontWeight: 600 }}>QUICK ROASTS</p>
           <div className="flex flex-col gap-1">
             {QUICK_ROASTS.map((r, i) => (
               <button key={i} onClick={() => { setValue(r); setShowRoasts(false); ref.current?.focus(); }}
                 className="text-left px-3 py-2 rounded-xl transition-colors hover:bg-white/5"
-                style={{ color: "#d1d5db", fontSize: 13 }}>{r}</button>
+                style={{ color: RA_COLORS.creamDim, fontSize: 13 }}>{r}</button>
             ))}
           </div>
         </div>
       )}
       {showEmojis && (
         <div className="absolute bottom-full right-0 mb-2 p-3 rounded-2xl z-50"
-          style={{ background: "#1c1512", border: "1px solid rgba(245,158,11,0.2)", boxShadow: "0 -12px 40px rgba(0,0,0,0.6)" }}>
+          style={{ background: RA_COLORS.bgDark, border: `1px solid ${withAlpha(RA_COLORS.lime, 0.2)}`, boxShadow: "0 -12px 40px rgba(0,0,0,0.6)" }}>
           <div className="grid grid-cols-4 gap-2">
             {EMOJIS.map(e => (
               <button key={e} onClick={() => { setValue(p => p + e); setShowEmojis(false); ref.current?.focus(); }}
                 className="w-10 h-10 rounded-xl flex items-center justify-center text-xl hover:scale-125 transition-transform"
-                style={{ background: "rgba(255,255,255,0.06)" }}>{e}</button>
+                style={{ background: "oklch(0.97 0.015 90 / 0.06)" }}>{e}</button>
             ))}
           </div>
         </div>
       )}
       <div className="flex items-center gap-2 px-3 py-2.5 rounded-2xl transition-all duration-200"
         style={{
-          background: "rgba(255,255,255,0.05)",
-          border: focused ? "1px solid rgba(249,115,22,0.4)" : "1px solid rgba(255,255,255,0.08)",
-          boxShadow: focused ? "0 0 0 3px rgba(249,115,22,0.07)" : "none",
+          background: RA_COLORS.bgCard,
+          border: focused ? `3px solid ${RA_COLORS.pink}` : `3px solid ${withAlpha(RA_COLORS.cream, 0.25)}`,
         }}>
+        <button onClick={() => navigate(ROUTES.HOME)}
+          className="flex items-center justify-center rounded-xl shrink-0 transition-all hover:scale-105"
+          style={{ width: 34, height: 34, background: "transparent", border: `2px solid ${withAlpha(RA_COLORS.cream, 0.3)}`, color: RA_COLORS.creamDim }}>
+          <ArrowLeft size={14} />
+        </button>
         <button onClick={() => { setShowRoasts(p => !p); setShowEmojis(false); }}
           className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl shrink-0 transition-all hover:scale-105"
-          style={{ background: showRoasts ? "rgba(220,38,38,0.18)" : "rgba(255,255,255,0.07)", border: showRoasts ? "1px solid rgba(220,38,38,0.35)" : "1px solid rgba(255,255,255,0.09)", color: showRoasts ? "#f87171" : "#9ca3af" }}>
+          style={{ background: showRoasts ? withAlpha(RA_COLORS.pink, 0.18) : "oklch(0.97 0.015 90 / 0.07)", border: showRoasts ? `1px solid ${withAlpha(RA_COLORS.pink, 0.35)}` : "1px solid oklch(0.97 0.015 90 / 0.09)", color: showRoasts ? RA_COLORS.pink : RA_COLORS.creamFaint }}>
           <span style={{ fontSize: 12 }}>🔥</span>
           <span style={{ fontSize: 12, fontWeight: 600, letterSpacing: "0.04em" }}>ROAST</span>
         </button>
         <textarea ref={ref} value={value} onChange={e => setValue(e.target.value)}
           onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }}
           onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
-          placeholder={disabled ? "Spectators can't send messages" : "Drop your roast here... 🔥"}
+          placeholder={disabled ? "Spectators can't send messages" : "type your hardest bar... make it count"}
           rows={1} disabled={disabled}
           className="flex-1 resize-none bg-transparent outline-none"
-          style={{ color: "#f1f5f9", fontSize: 14, lineHeight: 1.5, maxHeight: 72, overflowY: "auto", caretColor: "#f97316", opacity: disabled ? 0.4 : 1 }} />
+          style={{ color: RA_COLORS.cream, fontFamily: RA_FONTS.body, fontSize: 14, lineHeight: 1.5, maxHeight: 72, overflowY: "auto", caretColor: RA_COLORS.pink, opacity: disabled ? 0.4 : 1 }} />
         <button onClick={() => { setShowEmojis(p => !p); setShowRoasts(false); }}
           className="w-9 h-9 flex items-center justify-center rounded-xl shrink-0 transition-all hover:scale-110"
-          style={{ background: showEmojis ? "rgba(245,158,11,0.12)" : "rgba(255,255,255,0.06)", border: showEmojis ? "1px solid rgba(245,158,11,0.3)" : "1px solid rgba(255,255,255,0.08)", color: showEmojis ? "#f59e0b" : "#6b7280" }}>
+          style={{ background: showEmojis ? withAlpha(RA_COLORS.lime, 0.12) : "oklch(0.97 0.015 90 / 0.06)", border: showEmojis ? `1px solid ${withAlpha(RA_COLORS.lime, 0.3)}` : "1px solid oklch(0.97 0.015 90 / 0.08)", color: showEmojis ? RA_COLORS.lime : RA_COLORS.creamFaint }}>
           <Smile size={15} />
         </button>
         <button onClick={send} disabled={!canSend}
-          className="w-9 h-9 flex items-center justify-center rounded-xl shrink-0 transition-all"
-          style={{ background: canSend ? "linear-gradient(135deg, #dc2626, #ea580c)" : "rgba(255,255,255,0.05)", border: "none", color: canSend ? "#fff" : "#374151", boxShadow: canSend ? "0 0 18px rgba(234,88,12,0.5)" : "none", cursor: canSend ? "pointer" : "not-allowed" }}>
-          <Send size={14} />
-        </button>
-        <button
-          onClick={() => navigate(ROUTES.HOME)}
-          className="flex items-center gap-2 px-2.5 py-1.5 rounded-xl shrink-0 transition-all hover:scale-105"
+          className="flex items-center justify-center gap-1.5 px-4 rounded-xl shrink-0 transition-all"
           style={{
-            background: "rgba(255,255,255,0.04)",
-            border: "1px solid rgba(255,255,255,0.08)",
-            color: "#9ca3af",
-          }}
->
-          <span style={{ fontSize: 14 }}>←</span>
+            height: 36, fontFamily: RA_FONTS.display, fontSize: 12,
+            background: canSend ? RA_COLORS.pink : "oklch(0.97 0.015 90 / 0.05)",
+            border: canSend ? `2px solid ${RA_COLORS.cream}` : "none",
+            color: canSend ? RA_COLORS.cream : "oklch(0.4 0.02 90)",
+            boxShadow: canSend ? `3px 3px 0 ${RA_COLORS.lime}` : "none",
+            cursor: canSend ? "pointer" : "not-allowed",
+          }}>
+          <Send size={13} />
         </button>
       </div>
     </div>
@@ -316,10 +358,9 @@ function InputBar({ onSend, disabled }: { onSend: (text: string) => void; disabl
 }
 
 // ─── Main Chat Room ────────────────────────────────────────────────────────────
-export function ChatRoom({ battleId, isSpectator = false }: ChatRoomProps) {
+export function ChatRoom({ battleId, isSpectator = false, onBattleEnd }: ChatRoomProps) {
   const myId = getMyUserId();
-  const navigate = useNavigate();
-  const { send, subscribe, connect, disconnect, isConnected } = useWS();
+  const { send, subscribe, connect, isConnected } = useWS();
 
   const [myAlias, setMyAlias] = useState<string>("You");
   const [opponentAlias, setOpponentAlias] = useState<string>("Opponent");
@@ -338,19 +379,25 @@ export function ChatRoom({ battleId, isSpectator = false }: ChatRoomProps) {
   const [typing] = useState<{ name: string; side: "left" | "right" }[]>([]);
   const [remainingTime, setRemainingTime] = useState(BATTLE_DURATION);
   const [battleOver, setBattleOver] = useState(false);
-  const [battleOverReason, setBattleOverReason] = useState("");
   const [opponentDisconnected, setOpponentDisconnected] = useState(false);
   const [reconnectDeadline, setReconnectDeadline] = useState<number | null>(null);
   const [reconnectCountdown, setReconnectCountdown] = useState(0);
   const bottomRef = useRef<HTMLDivElement>(null);
   const localTickRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
+  // Guards onBattleEnd against firing twice (e.g. if a duplicate end event
+  // ever slips through) — see the case "battle_timeout"/"battle_ended" below.
+  const endFiredRef = useRef(false);
+
+  // Connect (idempotent) in case this ever mounts without a parent that
+  // already did. Deliberately does NOT disconnect on unmount — the
+  // WebSocket is a single app-wide singleton (see WSContext.tsx), and this
+  // component unmounts the instant the battle ends (swapped out for
+  // WinnerScreen), which is exactly when battle_result still needs to
+  // arrive. BattlePage owns connect/disconnect for the page's full lifetime.
   useEffect(() => {
     connect();
-    return () => {
-      disconnect("chat unmount");
-    };
-  }, [connect, disconnect]);
+  }, [connect]);
 
   useEffect(() => {
     let mounted = true;
@@ -415,13 +462,6 @@ export function ChatRoom({ battleId, isSpectator = false }: ChatRoomProps) {
     return () => clearInterval(interval);
   }, [reconnectDeadline]);
 
-  // End-battle navigation
-  useEffect(() => {
-    if (!battleOver) return;
-    const t = setTimeout(() => navigate(ROUTES.MATCHMAKING), 4000);
-    return () => clearTimeout(t);
-  }, [battleOver, navigate]);
-
   // Copy trait to clipboard
   const handleCopyTrait = (trait: string) => {
     navigator.clipboard.writeText(trait);
@@ -460,7 +500,7 @@ export function ChatRoom({ battleId, isSpectator = false }: ChatRoomProps) {
             const content = payload?.content ?? String(m.payload ?? "");
             const senderId = m.sender_id ?? "unknown";
             const isSelf = senderId === myId;
-            
+
             // Set correct avatars based on character assignments
             let avatarEmoji = "🔥";
             if (isSpectator) {
@@ -470,7 +510,7 @@ export function ChatRoom({ battleId, isSpectator = false }: ChatRoomProps) {
                 avatarEmoji = getCharacterEmoji(opponentCharacter.name);
               }
             } else {
-              avatarEmoji = isSelf 
+              avatarEmoji = isSelf
                 ? (yourCharacter ? getCharacterEmoji(yourCharacter.name) : "⚡")
                 : (opponentCharacter ? getCharacterEmoji(opponentCharacter.name) : "🔥");
             }
@@ -495,7 +535,7 @@ export function ChatRoom({ battleId, isSpectator = false }: ChatRoomProps) {
           const payload = msg.payload as { content?: string; username?: string } | undefined;
           const content = payload?.content ?? String(msg.payload ?? "");
           const senderId = msg.sender_id ?? "unknown";
-          
+
           let avatarEmoji = "🔥";
           if (isSpectator) {
             if (senderId === fighter1Id && yourCharacter) {
@@ -529,8 +569,25 @@ export function ChatRoom({ battleId, isSpectator = false }: ChatRoomProps) {
         case "battle_timeout":
         case "battle_ended":
           if (localTickRef.current) clearInterval(localTickRef.current);
-          setBattleOverReason(msg.type === "battle_timeout" ? "Time's up! The battle is over." : "The battle has ended.");
           setBattleOver(true);
+          // Fire immediately — do NOT wait for battle_result here. This
+          // component is about to be unmounted by the parent (BattlePage),
+          // so it must hand off now; BattlePage listens for battle_result
+          // itself since it outlives this component.
+          if (!endFiredRef.current) {
+            endFiredRef.current = true;
+            onBattleEnd?.({
+              reason: msg.type === "battle_timeout" ? "battle_timeout" : "battle_ended",
+              myId,
+              myAlias,
+              opponentAlias,
+              yourCharacter,
+              opponentCharacter,
+              isSpectator,
+              fighter1Id,
+              fighter2Id,
+            });
+          }
           break;
 
         case "opponent_disconnected":
@@ -546,7 +603,7 @@ export function ChatRoom({ battleId, isSpectator = false }: ChatRoomProps) {
           break;
       }
     });
-  }, [subscribe, battleId, myId, isSpectator, yourCharacter, opponentCharacter, myAlias, opponentAlias, fighter1Id, fighter2Id]);
+  }, [subscribe, battleId, myId, isSpectator, yourCharacter, opponentCharacter, myAlias, opponentAlias, fighter1Id, fighter2Id, onBattleEnd]);
 
   const handleSend = useCallback((text: string) => {
     if (isSpectator || battleOver || opponentDisconnected) return;
@@ -562,47 +619,48 @@ export function ChatRoom({ battleId, isSpectator = false }: ChatRoomProps) {
     }]);
 
     // Send via the shared WS with the opponent username embedded in the internal PAYLOAD object
-    send({ 
-      type: "chat", 
-      battle_id: battleId, 
-      payload: { 
-          content: text, 
-          username: myAlias 
-      } 
+    send({
+      type: "chat",
+      battle_id: battleId,
+      payload: {
+          content: text,
+          username: myAlias
+      }
     });
   }, [send, battleId, isSpectator, battleOver, opponentDisconnected, myAlias, yourCharacter]);
 
   const timerPercent = (remainingTime / BATTLE_DURATION) * 100;
-  const timerColor = remainingTime > 120 ? "#22c55e" : remainingTime > 60 ? "#f59e0b" : "#ef4444";
+  const timerColor = remainingTime > 30 ? RA_COLORS.lime : remainingTime > 12 ? "oklch(0.75 0.18 80)" : RA_COLORS.pink;
 
   return (
-    <div className="flex flex-col h-screen w-screen" style={{ background: "#130f0c", fontFamily: "'Poppins', sans-serif" }}>
+    <div className="flex flex-col h-screen w-screen" style={{ background: RA_COLORS.bg, fontFamily: RA_FONTS.body, position: "relative" }}>
+      <div style={{ position: "absolute", inset: 0, pointerEvents: "none", opacity: 0.5, backgroundImage: "radial-gradient(oklch(1 0 0 / 0.05) 1.6px, transparent 1.6px)", backgroundSize: "14px 14px" }} />
 
       {/* ── Header ── */}
-      <div className="flex items-center gap-4 py-3 px-5 shrink-0"
-        style={{ borderBottom: "1px solid rgba(255,255,255,0.06)", background: "rgba(13,11,10,0.95)", backdropFilter: "blur(20px)" }}>
+      <div className="flex items-center gap-4 py-3 px-5 shrink-0 relative"
+        style={{ borderBottom: `2px solid ${withAlpha(RA_COLORS.cream, 0.15)}`, background: RA_COLORS.bgDark }}>
         {/* Character Title Matchup */}
         <div className="flex items-center gap-2">
           {yourCharacter && (
-            <span className="text-sm font-bold text-white flex items-center gap-1.5">
+            <span style={{ fontSize: 14, fontWeight: 700, color: RA_COLORS.cream, display: "flex", alignItems: "center", gap: 6 }}>
               <span>{getCharacterEmoji(yourCharacter.name)}</span> {yourCharacter.name}
             </span>
           )}
-          {yourCharacter && opponentCharacter && <span className="text-xs text-gray-500 font-bold">VS</span>}
+          {yourCharacter && opponentCharacter && <span style={{ fontSize: 11, color: RA_COLORS.creamFainter, fontWeight: 700, fontFamily: RA_FONTS.display }}>VS</span>}
           {opponentCharacter && (
-            <span className="text-sm font-bold text-[#ef4444] flex items-center gap-1.5">
+            <span style={{ fontSize: 14, fontWeight: 700, color: RA_COLORS.pink, display: "flex", alignItems: "center", gap: 6 }}>
               <span>{getCharacterEmoji(opponentCharacter.name)}</span> {opponentCharacter.name}
             </span>
           )}
           {!yourCharacter && (
-            <span style={{ color: "#6b7280", fontSize: 11, letterSpacing: "0.14em", fontWeight: 600 }}>
+            <span style={{ color: RA_COLORS.creamFaint, fontSize: 11, letterSpacing: "0.14em", fontWeight: 700, fontFamily: RA_FONTS.mono }}>
               {battleId ? `BATTLE · ${battleId.slice(0, 8).toUpperCase()}` : "ROAST ARENA"}
               {isSpectator && " · SPECTATING"}
             </span>
           )}
         </div>
 
-        <div className="h-px flex-1" style={{ background: "linear-gradient(90deg, transparent, rgba(249,115,22,0.15))" }} />
+        <div className="h-px flex-1" style={{ background: `linear-gradient(90deg, transparent, ${withAlpha(RA_COLORS.pink, 0.2)})` }} />
 
         {/* Roast Sheet Toggle Button */}
         {opponentCharacter && !isSpectator && (
@@ -610,9 +668,9 @@ export function ChatRoom({ battleId, isSpectator = false }: ChatRoomProps) {
             onClick={() => setShowCheatSheet(p => !p)}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl transition-all hover:scale-105 active:scale-95 text-xs font-semibold cursor-pointer"
             style={{
-              background: showCheatSheet ? "rgba(249,115,22,0.15)" : "rgba(255,255,255,0.04)",
-              border: showCheatSheet ? "1px solid rgba(249,115,22,0.3)" : "1px solid rgba(255,255,255,0.08)",
-              color: showCheatSheet ? "#f97316" : "#e5e7eb",
+              background: showCheatSheet ? withAlpha(RA_COLORS.pink, 0.15) : "oklch(0.97 0.015 90 / 0.04)",
+              border: showCheatSheet ? `1px solid ${withAlpha(RA_COLORS.pink, 0.3)}` : "1px solid oklch(0.97 0.015 90 / 0.08)",
+              color: showCheatSheet ? RA_COLORS.pink : RA_COLORS.creamDim,
             }}
           >
             ⚔️ ROAST AMMO
@@ -621,26 +679,26 @@ export function ChatRoom({ battleId, isSpectator = false }: ChatRoomProps) {
 
         {/* Timer */}
         <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl shrink-0"
-          style={{ background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.08)" }}>
+          style={{ background: "oklch(0.97 0.015 90 / 0.04)", border: "1px solid oklch(0.97 0.015 90 / 0.08)" }}>
           <Clock size={12} style={{ color: timerColor }} />
-          <span style={{ color: timerColor, fontFamily: "monospace", fontSize: 13, fontWeight: 700, letterSpacing: "0.05em" }}>
+          <span style={{ color: timerColor, fontFamily: RA_FONTS.mono, fontSize: 13, fontWeight: 700, letterSpacing: "0.05em" }}>
             {formatTime(remainingTime)}
           </span>
         </div>
       </div>
 
       {/* Timer bar */}
-      <div className="w-full h-0.5 shrink-0" style={{ background: "rgba(255,255,255,0.06)" }}>
+      <div className="w-full h-1 shrink-0" style={{ background: "oklch(0.97 0.015 90 / 0.06)" }}>
         <div className="h-full transition-all duration-1000"
-          style={{ width: `${timerPercent}%`, background: `linear-gradient(to right, ${timerColor}80, ${timerColor})` }} />
+          style={{ width: `${timerPercent}%`, background: `linear-gradient(to right, ${withAlpha(timerColor, 0.8)}, ${timerColor})` }} />
       </div>
 
       {/* ── Opponent Disconnected Banner ── */}
       {opponentDisconnected && (
         <div className="flex items-center justify-center gap-3 px-5 py-2.5 shrink-0"
-          style={{ background: "rgba(239,68,68,0.08)", border: "1px solid rgba(239,68,68,0.2)", borderTop: "none" }}>
-          <WifiOff size={14} style={{ color: "#ef4444" }} />
-          <span style={{ color: "#ef4444", fontSize: 12 }}>
+          style={{ background: withAlpha(RA_COLORS.pink, 0.08), border: `1px solid ${withAlpha(RA_COLORS.pink, 0.2)}`, borderTop: "none" }}>
+          <WifiOff size={14} style={{ color: RA_COLORS.pink }} />
+          <span style={{ color: RA_COLORS.pink, fontSize: 12 }}>
             Opponent disconnected — waiting for reconnection ({reconnectCountdown}s)
           </span>
         </div>
@@ -650,10 +708,10 @@ export function ChatRoom({ battleId, isSpectator = false }: ChatRoomProps) {
       <div className="flex-1 flex min-h-0 w-full relative">
         {/* Messages */}
         <div className="flex-1 overflow-y-auto px-4 py-4"
-          style={{ scrollbarWidth: "thin", scrollbarColor: "rgba(249,115,22,0.12) transparent" }}>
+          style={{ scrollbarWidth: "thin", scrollbarColor: `${withAlpha(RA_COLORS.pink, 0.12)} transparent` }}>
           {messages.length === 0 && (
             <div className="flex items-center justify-center h-full">
-              <p style={{ color: "rgba(255,255,255,0.15)", fontSize: 13, letterSpacing: "0.1em" }}>
+              <p style={{ color: "oklch(0.97 0.015 90 / 0.15)", fontSize: 13, letterSpacing: "0.1em" }}>
                 {isSpectator ? "Waiting for fighters to roast..." : "Be the first to drop a roast 🔥"}
               </p>
             </div>
@@ -670,27 +728,26 @@ export function ChatRoom({ battleId, isSpectator = false }: ChatRoomProps) {
           <div
             className="hidden md:flex flex-col w-80 shrink-0 border-l animate-slide-in relative"
             style={{
-              background: "rgba(13,11,10,0.65)",
-              borderColor: "rgba(255,255,255,0.06)",
-              backdropFilter: "blur(20px)",
+              background: withAlpha(RA_COLORS.bgDark, 0.9),
+              borderColor: withAlpha(RA_COLORS.cream, 0.15),
             }}
           >
-            <div className="p-4 border-b flex items-center justify-between" style={{ borderColor: "rgba(255,255,255,0.06)" }}>
-              <span className="text-xs font-bold text-gray-400 tracking-wider">
+            <div className="p-4 border-b flex items-center justify-between" style={{ borderColor: withAlpha(RA_COLORS.cream, 0.1) }}>
+              <span style={{ fontSize: 11, fontWeight: 700, color: RA_COLORS.creamFaint, letterSpacing: "0.1em" }}>
                 TARGET WEAKNESSES
               </span>
-              <span className="text-[10px] text-[#f97316] font-semibold">
+              <span style={{ fontSize: 10, color: RA_COLORS.pink, fontWeight: 700 }}>
                 CLICK TO COPY
               </span>
             </div>
 
             {/* Profile Summary */}
-            <div className="p-4 border-b flex flex-col gap-2" style={{ borderColor: "rgba(255,255,255,0.06)" }}>
+            <div className="p-4 border-b flex flex-col gap-2" style={{ borderColor: withAlpha(RA_COLORS.cream, 0.1) }}>
               <div className="flex items-center gap-2">
                 <span className="text-2xl">{getCharacterEmoji(opponentCharacter.name)}</span>
-                <span className="text-sm font-bold text-white">{opponentCharacter.name}</span>
+                <span style={{ fontSize: 14, fontWeight: 700, color: RA_COLORS.cream }}>{opponentCharacter.name}</span>
               </div>
-              <p className="text-[11px] text-gray-500 leading-normal">
+              <p style={{ fontSize: 11, color: RA_COLORS.creamFainter, lineHeight: 1.5 }}>
                 {opponentCharacter.description}
               </p>
             </div>
@@ -703,13 +760,13 @@ export function ChatRoom({ battleId, isSpectator = false }: ChatRoomProps) {
                   onClick={() => handleCopyTrait(trait)}
                   className="w-full text-left p-3 rounded-xl transition-all duration-200 hover:bg-white/5 active:scale-[0.98] border cursor-pointer group"
                   style={{
-                    background: "rgba(255,255,255,0.02)",
-                    borderColor: "rgba(255,255,255,0.04)",
+                    background: "oklch(0.97 0.015 90 / 0.02)",
+                    borderColor: "oklch(0.97 0.015 90 / 0.06)",
                   }}
                 >
                   <div className="flex items-start gap-2.5">
-                    <span className="text-[#f97316] group-hover:scale-110 transition-transform">🔥</span>
-                    <p className="text-xs text-gray-300 group-hover:text-white transition-colors leading-relaxed">
+                    <span style={{ color: RA_COLORS.pink }} className="group-hover:scale-110 transition-transform">🔥</span>
+                    <p style={{ fontSize: 12, color: RA_COLORS.creamDim, lineHeight: 1.5 }} className="group-hover:text-white transition-colors">
                       {trait}
                     </p>
                   </div>
@@ -719,7 +776,8 @@ export function ChatRoom({ battleId, isSpectator = false }: ChatRoomProps) {
 
             {/* Tiny Copied Toast */}
             {copiedTrait && (
-              <div className="absolute bottom-4 left-4 right-4 bg-[#f97316] text-white text-xs py-2 px-3 rounded-xl flex items-center justify-center gap-1.5 shadow-lg animate-fade-in">
+              <div className="absolute bottom-4 left-4 right-4 text-xs py-2 px-3 rounded-xl flex items-center justify-center gap-1.5 shadow-lg animate-fade-in"
+                style={{ background: RA_COLORS.lime, color: RA_COLORS.bg, fontWeight: 700 }}>
                 <ClipboardCheck size={14} />
                 <span>Copied roast ammo!</span>
               </div>
@@ -730,25 +788,20 @@ export function ChatRoom({ battleId, isSpectator = false }: ChatRoomProps) {
 
       {/* ── Input ── */}
       <div className="px-4 py-3 shrink-0"
-        style={{ background: "#0f0c0a", borderTop: "1px solid rgba(255,255,255,0.06)" }}>
+        style={{ background: RA_COLORS.bgDark, borderTop: `2px solid ${withAlpha(RA_COLORS.cream, 0.15)}` }}>
         <InputBar onSend={handleSend} disabled={isSpectator || battleOver} />
       </div>
 
-      {/* ── Battle Over Overlay ── */}
+      {/* ── Transitional overlay while the judge deliberates ── */}
       {battleOver && (
         <div className="fixed inset-0 z-50 flex flex-col items-center justify-center"
-          style={{ background: "rgba(13,11,10,0.92)", backdropFilter: "blur(24px)" }}>
-          <div className="flex flex-col items-center gap-6 text-center px-8">
-            <div className="text-6xl animate-bounce">🏆</div>
-            <h2 style={{ color: "#f97316", fontSize: "2rem", fontWeight: 900, letterSpacing: "0.1em", fontFamily: "monospace" }}>
+          style={{ background: withAlpha(RA_COLORS.bgDark, 0.94) }}>
+          <div className="flex flex-col items-center gap-5 text-center px-8">
+            <div className="text-6xl animate-bounce">⚖️</div>
+            <h2 style={{ color: RA_COLORS.lime, fontSize: "1.8rem", fontFamily: RA_FONTS.display, letterSpacing: "0.05em" }}>
               BATTLE OVER
             </h2>
-            <p style={{ color: "rgba(255,255,255,0.5)", fontSize: 14 }}>{battleOverReason}</p>
-            <p style={{ color: "rgba(255,255,255,0.25)", fontSize: 12 }}>Returning to lobby in 4 seconds…</p>
-            <div className="w-48 h-1 rounded-full overflow-hidden" style={{ background: "rgba(255,255,255,0.08)" }}>
-              <div className="h-full rounded-full"
-                style={{ background: "#f97316", animation: "progress-drain 4s linear forwards" }} />
-            </div>
+            <p style={{ color: RA_COLORS.creamDim, fontSize: 14 }}>The AI Judge is deliberating…</p>
           </div>
         </div>
       )}
@@ -756,7 +809,6 @@ export function ChatRoom({ battleId, isSpectator = false }: ChatRoomProps) {
       <style>{`
         @keyframes typing-bounce { 0%,80%,100%{transform:translateY(0)} 40%{transform:translateY(-6px)} }
         @keyframes animate-fade-in { from{opacity:0;transform:translateY(4px)} to{opacity:1;transform:translateY(0)} }
-        @keyframes progress-drain { from{width:100%} to{width:0%} }
         @keyframes slide-in { from{transform:translateX(100%)} to{transform:translateX(0)} }
         .animate-fade-in { animation: animate-fade-in 0.2s ease-out both; }
         .animate-slide-in { animation: slide-in 0.25s cubic-bezier(0.16, 1, 0.3, 1) both; }

@@ -47,6 +47,12 @@ type Hub struct {
 	// Snapshot of what battle a user was in when they disconnected
 	reconnectBattle map[string]string
 
+	// Participants of battles that have ended but whose battle_result (the
+	// archiver's AI-judge verdict) hasn't arrived yet. endBattle tears down
+	// fighters/spectators immediately, but the verdict is published seconds
+	// later — without this snapshot there is no room left to deliver it to.
+	endedParticipants map[string]*endedBattle
+
 	// Infrastructure
 	rdb         *redis.Client
 	register    chan *Client
@@ -62,6 +68,18 @@ type Hub struct {
 
 	mu sync.Mutex // protects battleTimers / battleTickCancels / reconnectTimers only
 }
+
+// endedBattle is a snapshot of who was in a battle room at teardown, kept
+// just long enough to deliver the archiver's battle_result to them.
+type endedBattle struct {
+	userIDs []string
+	endedAt time.Time
+}
+
+// How long a battle's participant snapshot is retained waiting for its
+// battle_result. Generous — the judge is a Gemini call plus a DB write — but
+// bounded so a battle whose archiving fails outright can't leak the entry.
+const endedBattleRetention = 2 * time.Minute
 
 type timerEventKind int
 
@@ -101,6 +119,7 @@ func NewHub(validator TokenValidator, rdb *redis.Client) *Hub {
 		battleTickCancels: make(map[string]context.CancelFunc),
 		reconnectTimers:   make(map[string]*time.Timer),
 		reconnectBattle:   make(map[string]string),
+		endedParticipants: make(map[string]*endedBattle),
 		rdb:               rdb,
 		register:          make(chan *Client),
 		unregister:        make(chan *Client),
@@ -701,10 +720,24 @@ func (h *Hub) Run() {
 				if err := json.Unmarshal(payloadBytes, &result); err != nil {
 					continue
 				}
-				// Log for terminal cross-checking (frontend display is a future task)
-				fmt.Printf("[Hub] Broadcasting battle_result for battle %s: winner=%s loser=%s\n",
-					result.BattleID, result.WinnerID, result.LoserID)
+				// The room was already torn down by endBattle before the
+				// archiver ran, so broadcastToBattle would reach nobody.
+				// Deliver to the snapshot endBattle left behind instead
+				// (still broadcast too, in case the battle is somehow live).
+				delivered := 0
 				h.broadcastToBattle(result.BattleID, payloadBytes, nil)
+				if snap, ok := h.endedParticipants[result.BattleID]; ok {
+					for _, uid := range snap.userIDs {
+						if c, online := h.clients[uid]; online {
+							if safeWrite(c.send, payloadBytes) {
+								delivered++
+							}
+						}
+					}
+					delete(h.endedParticipants, result.BattleID)
+				}
+				fmt.Printf("[Hub] battle_result for battle %s: winner=%s loser=%s (delivered to %d client(s))\n",
+					result.BattleID, result.WinnerID, result.LoserID, delivered)
 			}
 		}
 	}
@@ -803,6 +836,31 @@ func (h *Hub) endBattle(battleID string, reason string) {
 	// Clean Redis state
 	// h.rdb.Del(ctx, "battle:"+battleID+":info") // Archiver will delete this after fetching it
 	h.rdb.Del(ctx, "battle:"+battleID+":spectators")
+
+	// Snapshot everyone still in the room BEFORE tearing it down, so the
+	// archiver's battle_result (published seconds from now, after the judge
+	// call + DB write) still has somewhere to be delivered. Without this the
+	// verdict is broadcast into an already-deleted room and silently dropped.
+	snapshot := &endedBattle{endedAt: time.Now()}
+	seen := make(map[string]bool)
+	for _, room := range []map[*Client]bool{h.fighters[battleID], h.spectators[battleID]} {
+		for c := range room {
+			if !seen[c.id] {
+				seen[c.id] = true
+				snapshot.userIDs = append(snapshot.userIDs, c.id)
+			}
+		}
+	}
+	if len(snapshot.userIDs) > 0 {
+		h.endedParticipants[battleID] = snapshot
+	}
+	// Sweep snapshots whose result never came (archiver error path returns
+	// early without publishing) so this map can't grow without bound.
+	for id, e := range h.endedParticipants {
+		if time.Since(e.endedAt) > endedBattleRetention {
+			delete(h.endedParticipants, id)
+		}
+	}
 
 	// Clean in-memory fighters — update userBattles
 	if fMap, ok := h.fighters[battleID]; ok {

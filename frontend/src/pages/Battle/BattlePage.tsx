@@ -1,7 +1,9 @@
-import { useState } from "react";
-import { useSearchParams, useNavigate } from "react-router"; // Assuming react-router v6+ or react-router-dom
-import { ChatRoom } from "../../app/components/roast/ChatRoom";
+import { useCallback, useEffect, useState } from "react";
+import { useSearchParams, useNavigate } from "react-router";
+import { ChatRoom, type BattleEndPayload, type BattleResultData } from "../../app/components/roast/ChatRoom";
 import { WinnerScreen } from "./components/WinnerScreen";
+import { ROUTES } from "../../app/config";
+import { useWS } from "../../app/WSContext";
 
 export default function BattlePage() {
   const [params] = useSearchParams();
@@ -9,39 +11,70 @@ export default function BattlePage() {
   const battleId = params.get("battle_id") ?? "";
   const isSpectator = params.get("spectate") === "true";
 
-  // Example state to track if the battle is over and who won.
-  // In a real scenario, you'd likely listen to a WebSocket event to update these.
-  const [isGameOver, setIsGameOver] = useState(false);
-  const [winner, setWinner] = useState<{ name: string; avatar?: string } | null>(null);
+  const [endContext, setEndContext] = useState<BattleEndPayload | null>(null);
+  const [result, setResult] = useState<BattleResultData | null>(null);
+  const { subscribe, connect, disconnect } = useWS();
 
-  // This function would be passed down to ChatRoom or triggered by your WS context
-  const handleBattleEnd = (winnerData: { name: string; avatar?: string }) => {
-    setWinner(winnerData);
-    setIsGameOver(true);
-  };
+  // Owns the WebSocket connection for the page's full lifetime — including
+  // through the ChatRoom -> WinnerScreen swap once the battle ends. ChatRoom
+  // itself no longer disconnects on unmount (it's a shared app-wide
+  // singleton); if it did, the connection would drop the instant the battle
+  // ended, right when battle_result still needs to arrive.
+  useEffect(() => {
+    connect();
+    return () => disconnect("battle page unmount");
+  }, [connect, disconnect]);
+
+  // Owned independently of ChatRoom (which unmounts as soon as endContext is
+  // set) so a battle_result that lands after that swap — the AI judge call +
+  // DB write can take a few seconds — is still received instead of lost.
+  // This subscription lives as long as the user stays on this battle at all.
+  useEffect(() => {
+    return subscribe((msg) => {
+      if (msg.type !== "battle_result") return;
+      if (msg.battle_id && msg.battle_id !== battleId) return;
+      if (
+        !msg.winner_id || !msg.loser_id ||
+        typeof msg.winner_elo_before !== "number" || typeof msg.winner_elo_after !== "number" ||
+        typeof msg.loser_elo_before !== "number" || typeof msg.loser_elo_after !== "number" ||
+        typeof msg.elo_delta !== "number"
+      ) return;
+      setResult({
+        winnerId: msg.winner_id,
+        loserId: msg.loser_id,
+        winnerEloBefore: msg.winner_elo_before,
+        winnerEloAfter: msg.winner_elo_after,
+        loserEloBefore: msg.loser_elo_before,
+        loserEloAfter: msg.loser_elo_after,
+        eloDelta: msg.elo_delta,
+      });
+    });
+  }, [subscribe, battleId]);
+
+  const handleBattleEnd = useCallback((payload: BattleEndPayload) => {
+    setEndContext(payload);
+  }, []);
+
+  if (endContext) {
+    return (
+      <WinnerScreen
+        endContext={endContext}
+        result={result}
+        battleId={battleId}
+        onRematch={() => navigate(ROUTES.MATCHMAKING)}
+        onViewLeaderboard={() => navigate(ROUTES.LEADERBOARD)}
+        onGoHome={() => navigate(ROUTES.HOME)}
+      />
+    );
+  }
 
   return (
     <div className="relative w-full h-screen">
-      <ChatRoom 
-        battleId={battleId} 
-        isSpectator={isSpectator} 
-        // Pass a callback if ChatRoom determines when the battle ends
-        // onBattleEnd={handleBattleEnd} 
+      <ChatRoom
+        battleId={battleId}
+        isSpectator={isSpectator}
+        onBattleEnd={handleBattleEnd}
       />
-
-      {isGameOver && (
-        <WinnerScreen
-          winnerName={winner?.name || "Unknown"}
-          winnerAvatar={winner?.avatar}
-          onRematch={() => {
-            // Logic to queue for a new match
-            navigate('/matchmaking');
-          }}
-          onGoHome={() => {
-            navigate('/');
-          }}
-        />
-      )}
     </div>
   );
 }

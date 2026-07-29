@@ -1,10 +1,17 @@
 import { useEffect, useState } from "react";
-import { motion } from "motion/react";
-import { Trophy, Loader2 } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { Header } from "../../components/layout/Header";
 import { getLeaderboard, type LeaderboardEntry } from "../../services/api";
+import { RA_COLORS, RA_FONTS, RA_DOT_BG, withAlpha } from "../../app/theme";
 
-const RANK_COLORS: Record<number, string> = { 1: "#FFD700", 2: "#C0C0C0", 3: "#CD7F32" };
+const MEDALS = ["🥇", "🥈", "🥉"];
+const PODIUM_LIFT = [0, 18, 26]; // 1st stands tallest, matching the design's staggered podium
+const PODIUM_ROT = [1, -1.5, -0.8];
+const PODIUM_COLOR = [RA_COLORS.lime, RA_COLORS.purple, RA_COLORS.pink];
+
+function initial(name: string) {
+  return name.trim().charAt(0).toUpperCase() || "?";
+}
 
 export default function LeaderboardPage() {
   const [players, setPlayers] = useState<LeaderboardEntry[]>([]);
@@ -18,69 +25,103 @@ export default function LeaderboardPage() {
       .finally(() => setLoading(false));
   }, []);
 
+  const podium = players.slice(0, 3);
+  const rest = players.slice(3);
+
   return (
-    <div className="min-h-screen bg-black text-white">
+    <div style={{ minHeight: "100vh", background: RA_COLORS.bg, position: "relative", overflow: "hidden", color: RA_COLORS.cream, fontFamily: RA_FONTS.body }}>
+      <div style={RA_DOT_BG} />
       <Header />
-      <main className="pt-28 pb-16 px-6">
-        <div className="max-w-3xl mx-auto">
-          <motion.div
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            className="flex items-center gap-3 mb-8"
-          >
-            <Trophy className="w-7 h-7 text-orange-500" />
-            <h1 className="text-3xl font-bold">Leaderboard</h1>
-          </motion.div>
 
-          {loading && (
-            <div className="flex items-center justify-center py-24">
-              <Loader2 className="w-8 h-8 text-orange-500 animate-spin" />
-            </div>
-          )}
+      <main style={{ position: "relative", zIndex: 2, maxWidth: 820, margin: "0 auto", padding: "132px 32px 80px" }}>
+        <div style={{ textAlign: "center", marginBottom: 36 }}>
+          <div style={{ fontFamily: RA_FONTS.display, fontSize: "clamp(30px,4vw,42px)", transform: "rotate(-1deg)", display: "inline-block" }}>
+            🏆 LEADERBOARD
+          </div>
+          <p style={{ color: RA_COLORS.creamFaint, fontSize: 15, marginTop: 8 }}>the sharpest tongues in the arena, ranked</p>
+        </div>
 
-          {error && (
-            <div className="text-center py-12 text-white/40">
-              <p>Failed to load leaderboard.</p>
-              <p className="text-xs mt-1 text-white/25">{error}</p>
-            </div>
-          )}
+        {loading && (
+          <div className="flex items-center justify-center py-24">
+            <Loader2 className="w-8 h-8 animate-spin" style={{ color: RA_COLORS.lime }} />
+          </div>
+        )}
 
-          {!loading && !error && players.length === 0 && (
-            <div className="text-center py-12 text-white/40">No players yet — be the first!</div>
-          )}
+        {error && (
+          <div style={{ textAlign: "center", padding: "48px 0", color: RA_COLORS.creamFaint }}>
+            <p>Failed to load leaderboard.</p>
+            <p style={{ fontSize: 12, marginTop: 4, color: RA_COLORS.creamFainter }}>{error}</p>
+          </div>
+        )}
 
-          <div className="space-y-3">
-            {players.map((player, i) => (
-              <motion.div
-                key={player.id}
-                initial={{ opacity: 0, x: -20 }}
-                animate={{ opacity: 1, x: 0 }}
-                transition={{ delay: i * 0.04 }}
-                className="flex items-center justify-between bg-white/5 border border-white/10 rounded-xl px-5 py-4 hover:bg-white/8 transition-colors"
+        {!loading && !error && players.length === 0 && (
+          <div style={{ textAlign: "center", padding: "48px 0", color: RA_COLORS.creamFaint }}>No players yet — be the first!</div>
+        )}
+
+        {!loading && !error && podium.length > 0 && (
+          <div style={{ display: "flex", gap: 16, justifyContent: "center", alignItems: "flex-end", marginBottom: 44, flexWrap: "wrap" }}>
+            {podium.map((p, i) => (
+              <div
+                key={p.id}
+                style={{
+                  width: 150, border: `4px solid ${RA_COLORS.cream}`, borderRadius: 16, background: RA_COLORS.bgCard,
+                  padding: "18px 14px", textAlign: "center", boxShadow: `6px 6px 0 ${withAlpha(PODIUM_COLOR[i], 0.7)}`,
+                  transform: `translateY(${PODIUM_LIFT[i]}px) rotate(${PODIUM_ROT[i]}deg)`,
+                }}
               >
-                <div className="flex items-center gap-4">
-                  <span
-                    className="text-lg font-bold w-7 text-center"
-                    style={{ color: RANK_COLORS[player.rank] ?? "rgba(255,255,255,0.25)" }}
-                  >
-                    {player.rank <= 3 ? ["🥇", "🥈", "🥉"][player.rank - 1] : player.rank}
-                  </span>
-                  <div>
-                    <span className="text-white font-medium">{player.alias}</span>
-                    <span className="ml-2 text-xs text-orange-400/60">{player.title}</span>
-                  </div>
+                <div style={{ fontSize: 30, marginBottom: 6 }}>{MEDALS[i]}</div>
+                <div style={{
+                  width: 52, height: 52, margin: "0 auto 10px", borderRadius: "50%", border: `3px solid ${RA_COLORS.cream}`,
+                  background: PODIUM_COLOR[i], display: "flex", alignItems: "center", justifyContent: "center",
+                  fontFamily: RA_FONTS.display, fontSize: 18,
+                }}>
+                  {initial(p.alias)}
                 </div>
-                <div className="flex items-center gap-6 text-sm text-white/60">
-                  <span>{player.wins}W · {player.losses}L</span>
-                  <span className="text-orange-400 font-bold text-base">
-                    {player.elo.toLocaleString()} ELO
-                  </span>
-                </div>
-              </motion.div>
+                <div style={{ fontWeight: 700, fontSize: 14.5, marginBottom: 2 }}>{p.alias}</div>
+                <div style={{ fontFamily: RA_FONTS.mono, fontSize: 10.5, color: RA_COLORS.creamFaint, marginBottom: 8 }}>{p.title || "ROASTER"}</div>
+                <div style={{ fontFamily: RA_FONTS.display, fontSize: 16, color: PODIUM_COLOR[i] }}>{p.elo.toLocaleString()}</div>
+              </div>
             ))}
           </div>
-        </div>
+        )}
+
+        {!loading && !error && rest.length > 0 && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            {rest.map((p) => (
+              <div
+                key={p.id}
+                className="ra-roast-row"
+                style={{
+                  display: "flex", alignItems: "center", gap: 16, border: `3px solid ${withAlpha(RA_COLORS.cream, 0.3)}`,
+                  borderRadius: 12, background: RA_COLORS.bgCard, padding: "14px 20px", transition: "transform .15s",
+                }}
+              >
+                <div style={{ width: 28, textAlign: "center", fontFamily: RA_FONTS.display, fontSize: 14, color: RA_COLORS.creamFainter }}>
+                  {p.rank}
+                </div>
+                <div style={{
+                  width: 38, height: 38, borderRadius: "50%", border: `2.5px solid ${withAlpha(RA_COLORS.cream, 0.5)}`,
+                  background: RA_COLORS.bgChip, display: "flex", alignItems: "center", justifyContent: "center",
+                  fontFamily: RA_FONTS.display, fontSize: 13, flexShrink: 0,
+                }}>
+                  {initial(p.alias)}
+                </div>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontWeight: 700, fontSize: 14.5 }}>{p.alias}</div>
+                  <div style={{ fontFamily: RA_FONTS.mono, fontSize: 10.5, color: RA_COLORS.creamFaint }}>
+                    {p.title || "ROASTER"} · {p.wins}W·{p.losses}L
+                  </div>
+                </div>
+                <div style={{ fontFamily: RA_FONTS.display, fontSize: 15, color: RA_COLORS.lime, whiteSpace: "nowrap" }}>
+                  {p.elo.toLocaleString()} ELO
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </main>
+
+      <style>{`.ra-roast-row:hover { transform: translateX(4px); }`}</style>
     </div>
   );
 }

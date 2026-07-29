@@ -1,13 +1,15 @@
 import { motion } from "motion/react";
-import { Swords, Zap, Users, Trophy, Flame } from "lucide-react";
+import { Link } from "react-router";
+import { Zap, Users, Trophy, Flame, ArrowLeft } from "lucide-react";
 import { useEffect, useState } from "react";
 import { getArenaStats, getLeaderboard } from "../../../services/api";
+import { RA_COLORS, RA_FONTS, withAlpha } from "../../theme";
+import { RoastLogo } from "../../../components/RoastLogo/RoastLogo";
+import { ROUTES } from "../../config";
 
 interface Props {
   onPlay: () => void;
 }
-
-
 
 export function LobbyScreen({ onPlay }: Props) {
   const [onlineCount, setOnlineCount] = useState<string>("—");
@@ -36,7 +38,6 @@ export function LobbyScreen({ onPlay }: Props) {
   ];
 
   return (
-
     <motion.div
       key="lobby"
       initial={{ opacity: 0 }}
@@ -44,15 +45,28 @@ export function LobbyScreen({ onPlay }: Props) {
       exit={{ opacity: 0, scale: 0.97 }}
       transition={{ duration: 0.5 }}
       className="min-h-screen w-full flex flex-col items-center justify-center relative overflow-hidden"
-      style={{ background: "#0e0e10", fontFamily: "'Poppins', 'Inter', sans-serif" }}
+      style={{ background: RA_COLORS.bg, fontFamily: RA_FONTS.body }}
     >
+      {/* Back to home */}
+      <Link
+        to={ROUTES.HOME}
+        className="absolute top-6 left-6 flex items-center gap-2 hover:scale-105 transition-transform"
+        style={{
+          zIndex: 10, padding: "9px 16px", borderRadius: 999,
+          border: `2px solid ${withAlpha(RA_COLORS.cream, 0.25)}`,
+          color: RA_COLORS.creamDim, fontSize: 12.5, fontWeight: 700,
+          textDecoration: "none",
+        }}
+      >
+        <ArrowLeft size={14} /> Home
+      </Link>
+
       {/* Dot grid background */}
       <div
         className="absolute inset-0 pointer-events-none"
         style={{
-          backgroundImage:
-            "radial-gradient(rgba(255,255,255,0.04) 1px, transparent 1px)",
-          backgroundSize: "28px 28px",
+          backgroundImage: "radial-gradient(oklch(1 0 0 / 0.05) 1.6px, transparent 1.6px)",
+          backgroundSize: "14px 14px",
         }}
       />
 
@@ -62,8 +76,7 @@ export function LobbyScreen({ onPlay }: Props) {
         style={{
           width: 600,
           height: 600,
-          background:
-            "radial-gradient(circle, rgba(0,240,255,0.06) 0%, transparent 65%)",
+          background: `radial-gradient(circle, ${withAlpha(RA_COLORS.pink, 0.12)} 0%, transparent 65%)`,
           filter: "blur(40px)",
         }}
       />
@@ -84,52 +97,34 @@ export function LobbyScreen({ onPlay }: Props) {
             style={{
               width: 110,
               height: 110,
-              background: "radial-gradient(circle, rgba(0,240,255,0.25) 0%, transparent 70%)",
+              background: `radial-gradient(circle, ${withAlpha(RA_COLORS.pink, 0.3)} 0%, transparent 70%)`,
               filter: "blur(12px)",
             }}
           />
-          <div
-            className="relative flex items-center justify-center rounded-full"
-            style={{
-              width: 80,
-              height: 80,
-              border: "1px solid rgba(0,240,255,0.35)",
-              background:
-                "linear-gradient(135deg, rgba(0,240,255,0.08), rgba(0,240,255,0.02))",
-              boxShadow:
-                "0 0 30px rgba(0,240,255,0.15), inset 0 0 20px rgba(0,240,255,0.04)",
-            }}
-          >
-            <Swords
-              style={{ color: "#00f0ff", width: 36, height: 36 }}
-            />
-          </div>
+          <RoastLogo size={80} showWordmark={false} />
         </div>
 
         {/* App name */}
         <div className="text-center">
           <h1
             style={{
-              color: "#ffffff",
-              letterSpacing: "0.35em",
-              fontSize: "2.8rem",
-              fontWeight: 700,
-              fontFamily: "'Poppins', sans-serif",
+              color: RA_COLORS.cream,
+              letterSpacing: "0.1em",
+              fontSize: "2.4rem",
+              fontFamily: RA_FONTS.display,
               lineHeight: 1,
             }}
           >
-            ROAST
-            <span style={{ color: "#00f0ff", textShadow: "0 0 20px rgba(0,240,255,0.5)" }}>
-              DUEL
-            </span>
+            ROAST<span style={{ color: RA_COLORS.pink }}>ARENA</span>
           </h1>
           <p
             className="mt-3"
             style={{
-              color: "rgba(255,255,255,0.35)",
+              color: RA_COLORS.creamFaint,
               letterSpacing: "0.22em",
               fontSize: "0.7rem",
-              fontWeight: 400,
+              fontFamily: RA_FONTS.mono,
+              fontWeight: 700,
             }}
           >
             BATTLE WITH WORDS · WIN WITH WIT
@@ -144,25 +139,20 @@ export function LobbyScreen({ onPlay }: Props) {
         transition={{ delay: 0.35, duration: 0.6, ease: [0.16, 1, 0.3, 1] }}
       >
         <motion.button
-          whileHover={{
-            scale: 1.04,
-            boxShadow: "0 0 50px rgba(0,240,255,0.3), 0 0 100px rgba(0,240,255,0.1)",
-          }}
+          whileHover={{ scale: 1.04 }}
           whileTap={{ scale: 0.97 }}
           onClick={onPlay}
           className="relative flex items-center gap-3 uppercase"
           style={{
             padding: "18px 56px",
             borderRadius: 100,
-            border: "1px solid rgba(0,240,255,0.45)",
-            background:
-              "linear-gradient(135deg, rgba(0,240,255,0.12), rgba(0,240,255,0.04))",
-            color: "#00f0ff",
-            letterSpacing: "0.3em",
-            fontSize: "0.8rem",
-            fontWeight: 600,
-            fontFamily: "'Poppins', sans-serif",
-            boxShadow: "0 0 30px rgba(0,240,255,0.12)",
+            border: `4px solid ${RA_COLORS.cream}`,
+            background: RA_COLORS.pink,
+            color: RA_COLORS.cream,
+            letterSpacing: "0.15em",
+            fontSize: "0.85rem",
+            fontFamily: RA_FONTS.display,
+            boxShadow: `6px 6px 0 ${RA_COLORS.lime}`,
             cursor: "pointer",
           }}
         >
@@ -188,26 +178,9 @@ export function LobbyScreen({ onPlay }: Props) {
               transition={{ delay: 0.6 + i * 0.1 }}
               className="flex flex-col items-center gap-2"
             >
-              <Icon
-                style={{ width: 14, height: 14, color: "rgba(0,240,255,0.5)" }}
-              />
-              <span
-                style={{
-                  color: "#ffffff",
-                  fontSize: "1rem",
-                  fontWeight: 500,
-                }}
-              >
-                {stat.value}
-              </span>
-              <span
-                style={{
-                  color: "rgba(255,255,255,0.28)",
-                  fontSize: "0.65rem",
-                  letterSpacing: "0.12em",
-                  fontWeight: 400,
-                }}
-              >
+              <Icon style={{ width: 14, height: 14, color: RA_COLORS.lime }} />
+              <span style={{ color: RA_COLORS.cream, fontSize: "1rem", fontWeight: 700 }}>{stat.value}</span>
+              <span style={{ color: RA_COLORS.creamFainter, fontSize: "0.65rem", letterSpacing: "0.12em", fontFamily: RA_FONTS.mono }}>
                 {stat.label.toUpperCase()}
               </span>
             </motion.div>
@@ -221,13 +194,9 @@ export function LobbyScreen({ onPlay }: Props) {
         animate={{ opacity: 1 }}
         transition={{ delay: 0.9 }}
         className="absolute bottom-8"
-        style={{
-          color: "rgba(255,255,255,0.15)",
-          fontSize: "0.65rem",
-          letterSpacing: "0.15em",
-        }}
+        style={{ color: withAlpha(RA_COLORS.cream, 0.15), fontSize: "0.65rem", letterSpacing: "0.15em", fontFamily: RA_FONTS.mono }}
       >
-        v1.0 · SEASON 1 ACTIVE
+        SZN 1 ACTIVE
       </motion.p>
     </motion.div>
   );
