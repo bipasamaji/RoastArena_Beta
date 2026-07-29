@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -123,6 +124,63 @@ func (h *Hub) ListenToRedisPubSub() {
 	}
 }
 
+// ─── Startup Recovery ─────────────────────────────────────────────────────────
+
+// RehydrateActiveBattles restores hard-timeout timers for battles that were
+// already in progress when this process started (e.g. after a deploy). Battle
+// info lives in Redis with a 24h TTL, but the timers that eventually end a
+// battle and hand it to the archiver are in-memory only — without this, a
+// restart mid-battle would leave it archived never, ELO unresolved forever.
+// Call this once, before Run() starts serving traffic.
+func (h *Hub) RehydrateActiveBattles() {
+	ctx := context.Background()
+	battleIDs, err := h.rdb.SMembers(ctx, "battles:active").Result()
+	if err != nil {
+		fmt.Printf("[Hub] rehydrate: failed to list active battles: %v\n", err)
+		return
+	}
+
+	for _, battleID := range battleIDs {
+		infoKey := "battle:" + battleID + ":info"
+		info, err := h.rdb.HGetAll(ctx, infoKey).Result()
+		if err != nil || len(info) == 0 {
+			// Stale membership with no backing info — drop it.
+			h.rdb.SRem(ctx, "battles:active", battleID)
+			continue
+		}
+
+		var roles MatchRoles
+		if rolesJSON := info["roles"]; rolesJSON != "" {
+			_ = json.Unmarshal([]byte(rolesJSON), &roles)
+		}
+		startedAtUnix, _ := strconv.ParseInt(info["started_at"], 10, 64)
+		startedAt := time.Unix(startedAtUnix, 0)
+
+		if _, ok := h.matches[battleID]; !ok {
+			h.matches[battleID] = &Match{ID: battleID, Roles: roles}
+		}
+		if _, ok := h.fighters[battleID]; !ok {
+			h.fighters[battleID] = make(map[*Client]bool)
+		}
+
+		remaining := BattleDuration - time.Since(startedAt)
+		if remaining < 0 {
+			remaining = 0
+		}
+		bID := battleID
+		h.mu.Lock()
+		h.battleTimers[bID] = time.AfterFunc(remaining, func() {
+			h.timerEvents <- timerEvent{kind: evBattleTimeout, battleID: bID}
+		})
+		tickCtx, tickCancel := context.WithCancel(context.Background())
+		h.battleTickCancels[bID] = tickCancel
+		h.mu.Unlock()
+		go h.runBattleTicker(tickCtx, bID, startedAt)
+
+		fmt.Printf("[Hub] rehydrated battle %s from Redis, %.0fs remaining on hard timer\n", battleID, remaining.Seconds())
+	}
+}
+
 // ─── Main Event Loop ──────────────────────────────────────────────────────────
 
 func (h *Hub) Run() {
@@ -131,8 +189,32 @@ func (h *Hub) Run() {
 
 		// ── Register ──────────────────────────────────────────────────────────
 		case client := <-h.register:
+			ctx := context.Background()
+
+			// Duplicate connection for the same user (flaky reconnect racing
+			// ahead of the old socket's failure detection, multiple tabs, etc).
+			// Retire the old one now — otherwise it lingers in fighters/
+			// spectators with a send channel we're about to close, and
+			// broadcastToBattle would panic writing to it.
+			if old, exists := h.clients[client.id]; exists && old != client {
+				old.closeSend()
+				for battleID, sMap := range h.spectators {
+					if sMap[old] {
+						delete(sMap, old)
+						if len(sMap) == 0 {
+							delete(h.spectators, battleID)
+						}
+					}
+				}
+				if battleID, ok := h.userBattles[client.id]; ok {
+					if fMap, ok := h.fighters[battleID]; ok {
+						delete(fMap, old)
+					}
+				}
+			}
+
 			h.clients[client.id] = client
-			h.rdb.SAdd(context.Background(), "online:users", client.id)
+			h.rdb.SAdd(ctx, "online:users", client.id)
 
 			// Check if this user has a pending reconnect timer
 			h.mu.Lock()
@@ -145,6 +227,23 @@ func (h *Hub) Run() {
 				delete(h.reconnectBattle, client.id)
 			}
 			h.mu.Unlock()
+
+			if !waiting {
+				// No in-memory grace-period record — either this is a duplicate
+				// connection we just retired above (userBattles still points at
+				// their battle), or the hub process restarted and lost all
+				// in-memory state. Fall back to the persistent Redis mapping so
+				// the fighter still finds their battle either way.
+				if bID, ok := h.userBattles[client.id]; ok {
+					pendingBattle = bID
+					waiting = true
+				} else if bID, err := h.rdb.Get(ctx, "user:battle:"+client.id).Result(); err == nil && bID != "" {
+					if h.rdb.SIsMember(ctx, "battles:active", bID).Val() {
+						pendingBattle = bID
+						waiting = true
+					}
+				}
+			}
 
 			if waiting {
 				// Re-add to fighters map and notify the room
@@ -159,7 +258,6 @@ func (h *Hub) Run() {
 					BattleID: pendingBattle,
 				})
 				h.broadcastToBattle(pendingBattle, reconnMsg, nil)
-				ctx := context.Background()
 
 				// Send roles back to the reconnected fighter and restore match state in memory
 				infoKey := "battle:" + pendingBattle + ":info"
@@ -171,20 +269,18 @@ func (h *Hub) Run() {
 
 					var roles MatchRoles
 					if rolesJSON != "" && json.Unmarshal([]byte(rolesJSON), &roles) == nil {
-						if h.matches[pendingBattle] == nil {
-							var p1, p2 *Client
+						match := h.matches[pendingBattle]
+						if match == nil {
+							match = &Match{ID: pendingBattle, Roles: roles}
+							h.matches[pendingBattle] = match
+						}
+						if match.Player1 == nil || match.Player2 == nil {
 							for f := range h.fighters[pendingBattle] {
 								if f.id == fighter1 {
-									p1 = f
+									match.Player1 = f
 								} else if f.id == fighter2 {
-									p2 = f
+									match.Player2 = f
 								}
-							}
-							h.matches[pendingBattle] = &Match{
-								ID:      pendingBattle,
-								Player1: p1,
-								Player2: p2,
-								Roles:   roles,
 							}
 						}
 
@@ -217,20 +313,23 @@ func (h *Hub) Run() {
 					for _, m := range messages {
 						history = append(history, json.RawMessage(m))
 					}
-					
+
 					historyMsg, _ := json.Marshal(map[string]interface{}{
 						"type":      "chat_history",
 						"battle_id": pendingBattle,
 						"messages":  history,
 					})
-					
+
 					safeWrite(client.send, historyMsg)
 				}
 			}
 
 		// ── Unregister ────────────────────────────────────────────────────────
 		case client := <-h.unregister:
-			if _, ok := h.clients[client.id]; !ok {
+			if h.clients[client.id] != client {
+				// Already superseded by a newer connection for this user (see
+				// the duplicate-connection handling in register), or never
+				// registered at all — nothing to clean up here.
 				break
 			}
 			client.closeSend()
@@ -269,8 +368,8 @@ func (h *Hub) Run() {
 
 						// Notify the battle room
 						discMsg, _ := json.Marshal(map[string]interface{}{
-							"type":              "opponent_disconnected",
-							"battle_id":         battleID,
+							"type":               "opponent_disconnected",
+							"battle_id":          battleID,
 							"reconnect_deadline": deadlineMs,
 						})
 						h.broadcastToBattle(battleID, discMsg, nil)
@@ -361,17 +460,17 @@ func (h *Hub) Run() {
 				// fetching the previous messages for the newly joined spectators
 				redisKey := "battle:" + battleID + ":msgs"
 				messages, err := h.rdb.LRange(ctx, redisKey, 0, -1).Result()
-				
-				if err == nil && len(messages)>0 {
+
+				if err == nil && len(messages) > 0 {
 					var history []json.RawMessage
 					for _, m := range messages {
 						history = append(history, json.RawMessage(m))
 					}
 
 					historyMsg, _ := json.Marshal(map[string]interface{}{
-						"type": "chat_history",
-						"battle_id": battleID, 
-						"messages": history,
+						"type":      "chat_history",
+						"battle_id": battleID,
+						"messages":  history,
 					})
 
 					safeWrite(msg.client.send, historyMsg)
@@ -460,13 +559,18 @@ func (h *Hub) Run() {
 					"roles", string(rolesBytes),
 				)
 				h.rdb.SAdd(context.Background(), "battles:active", payload.BattleID)
+				// Persistent (survives a hub restart, unlike h.userBattles)
+				// user → battle mapping, used by register to reunite a
+				// reconnecting fighter with their battle.
+				h.rdb.Set(context.Background(), "user:battle:"+payload.Fighter1, payload.BattleID, 24*time.Hour)
+				h.rdb.Set(context.Background(), "user:battle:"+payload.Fighter2, payload.BattleID, 24*time.Hour)
 				h.rdb.Expire(context.Background(), infoKey, 24*time.Hour)
 
 				// Register fighters in the in-memory room
 				if _, ok := h.fighters[payload.BattleID]; !ok {
 					h.fighters[payload.BattleID] = make(map[*Client]bool)
 				}
-				
+
 				var p1, p2 *Client
 				for _, fid := range []string{payload.Fighter1, payload.Fighter2} {
 					if fc, ok := h.clients[fid]; ok {
@@ -584,15 +688,15 @@ func (h *Hub) Run() {
 				// Archiver has decided the winner — log it and broadcast to all
 				// participants so the frontend can display the result.
 				var result struct {
-					Type             string `json:"type"`
-					BattleID         string `json:"battle_id"`
-					WinnerID         string `json:"winner_id"`
-					LoserID          string `json:"loser_id"`
-					WinnerEloBefore  int    `json:"winner_elo_before"`
-					WinnerEloAfter   int    `json:"winner_elo_after"`
-					LoserEloBefore   int    `json:"loser_elo_before"`
-					LoserEloAfter    int    `json:"loser_elo_after"`
-					EloDelta         int    `json:"elo_delta"`
+					Type            string `json:"type"`
+					BattleID        string `json:"battle_id"`
+					WinnerID        string `json:"winner_id"`
+					LoserID         string `json:"loser_id"`
+					WinnerEloBefore int    `json:"winner_elo_before"`
+					WinnerEloAfter  int    `json:"winner_elo_after"`
+					LoserEloBefore  int    `json:"loser_elo_before"`
+					LoserEloAfter   int    `json:"loser_elo_after"`
+					EloDelta        int    `json:"elo_delta"`
 				}
 				if err := json.Unmarshal(payloadBytes, &result); err != nil {
 					continue
@@ -649,6 +753,14 @@ func (h *Hub) runBattleTicker(ctx context.Context, battleID string, startedAt ti
 //  4. Deletes all Redis keys for this battle
 //  5. Removes all in-memory state
 func (h *Hub) endBattle(battleID string, reason string) {
+	// Idempotency guard — endBattle can be reached from several independent
+	// paths (hard timer, reconnect-window expiry, room-empty on disconnect,
+	// explicit end_battle message) that aren't mutually exclusive. Once a
+	// battle has already been torn down, later calls are a no-op.
+	if _, ok := h.matches[battleID]; !ok {
+		return
+	}
+
 	// Stop timer + ticker (idempotent)
 	h.mu.Lock()
 	if t, ok := h.battleTimers[battleID]; ok {
@@ -661,6 +773,19 @@ func (h *Hub) endBattle(battleID string, reason string) {
 	}
 	h.mu.Unlock()
 
+	ctx := context.Background()
+
+	// Clear the persistent user → battle mapping so a stale reconnect doesn't
+	// pull a fighter back into a battle that's already over.
+	if info, err := h.rdb.HGetAll(ctx, "battle:"+battleID+":info").Result(); err == nil {
+		if f1 := info["fighter1"]; f1 != "" {
+			h.rdb.Del(ctx, "user:battle:"+f1)
+		}
+		if f2 := info["fighter2"]; f2 != "" {
+			h.rdb.Del(ctx, "user:battle:"+f2)
+		}
+	}
+
 	// Compose the end message
 	endMsg, _ := json.Marshal(map[string]interface{}{
 		"type":      reason,
@@ -671,12 +796,11 @@ func (h *Hub) endBattle(battleID string, reason string) {
 	h.broadcastToBattle(battleID, endMsg, nil)
 
 	// Publish for the archiver
-	h.rdb.Publish(context.Background(), "events:battle_ended", battleID)
+	h.rdb.Publish(ctx, "events:battle_ended", battleID)
 	// remove from the set
-	h.rdb.SRem(context.Background(), "battles:active", battleID)
+	h.rdb.SRem(ctx, "battles:active", battleID)
 
 	// Clean Redis state
-	ctx := context.Background()
 	// h.rdb.Del(ctx, "battle:"+battleID+":info") // Archiver will delete this after fetching it
 	h.rdb.Del(ctx, "battle:"+battleID+":spectators")
 

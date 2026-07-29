@@ -4,11 +4,8 @@ import { ThumbsUp, ThumbsDown, Send, Smile, Clock, WifiOff, ClipboardCheck } fro
 import { useWS, type WSMessage } from "../../../app/WSContext";
 import { getStoredAccessToken } from "../../../store";
 import { ROUTES } from "../../../app/config";
-<<<<<<< HEAD
 import { getMe } from "../../../services/api";
-=======
 import type { Character } from "../../../types";
->>>>>>> 70869722e9dcc6457cf2b7fa2484d95e44ba08dc
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 type MsgType = "opponent" | "user" | "spectator";
@@ -231,6 +228,7 @@ function TypingDots({ username, side }: { username: string; side: "left" | "righ
 
 // ─── Input Bar ─────────────────────────────────────────────────────────────────
 function InputBar({ onSend, disabled }: { onSend: (text: string) => void; disabled?: boolean }) {
+  const navigate = useNavigate();
   const [value, setValue] = useState("");
   const [showEmojis, setShowEmojis] = useState(false);
   const [showRoasts, setShowRoasts] = useState(false);
@@ -354,7 +352,6 @@ export function ChatRoom({ battleId, isSpectator = false }: ChatRoomProps) {
     };
   }, [connect, disconnect]);
 
-<<<<<<< HEAD
   useEffect(() => {
     let mounted = true;
     getMe()
@@ -366,7 +363,7 @@ export function ChatRoom({ battleId, isSpectator = false }: ChatRoomProps) {
       mounted = false;
     };
   }, []);
-=======
+
   // Load characters from cache on mount (sessionStorage)
   useEffect(() => {
     try {
@@ -386,7 +383,6 @@ export function ChatRoom({ battleId, isSpectator = false }: ChatRoomProps) {
       console.error("Failed to load cached characters:", e);
     }
   }, [battleId]);
->>>>>>> 70869722e9dcc6457cf2b7fa2484d95e44ba08dc
 
   // Auto-scroll to bottom on new messages
   useEffect(() => {

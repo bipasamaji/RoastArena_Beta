@@ -37,6 +37,14 @@ func main() {
 		log.Fatalf("redis connection failed: %v", err)
 	}
 
+	// NOTE: run exactly one replica of this process. The matchmaker and
+	// archiver coordinate purely via Redis Pub/Sub (fan-out to every
+	// subscriber, not a competing-consumer queue) and unguarded queue reads.
+	// A second replica would race the first: both archivers can read a
+	// battle's info before either deletes it and double-apply the ELO
+	// update, and both matchmakers can match the same queued user with two
+	// different opponents in the same tick. Scaling this out needs a real
+	// queue (e.g. Redis Streams + consumer group) or a leader lock first.
 	log.Println("Starting background workers...")
 
 	// 3. Judge Service (Gemini)

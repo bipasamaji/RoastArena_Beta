@@ -19,6 +19,11 @@ const (
 	pingPeriod = 30 * time.Second
 	// Maximum message size allowed from peer.
 	maxMessageSize = 4096
+
+	// Per-client incoming message rate limit (token bucket). Bounds how much
+	// Redis/Postgres/Gemini load a single (buggy or abusive) client can cause.
+	msgRateLimitPerSec = 5.0
+	msgRateBurst       = 10.0
 )
 
 // Client is a single authenticated WebSocket connection.
@@ -28,6 +33,26 @@ type Client struct {
 	send      chan []byte
 	hub       *Hub
 	closeOnce sync.Once // guards close(send) to prevent double-close panics
+
+	rateTokens float64 // token bucket state — only touched from readPump's goroutine
+	rateLast   time.Time
+}
+
+// allowMessage enforces a per-client token-bucket rate limit on incoming
+// messages. Only called from readPump, so no locking is needed.
+func (c *Client) allowMessage() bool {
+	now := time.Now()
+	c.rateTokens += now.Sub(c.rateLast).Seconds() * msgRateLimitPerSec
+	if c.rateTokens > msgRateBurst {
+		c.rateTokens = msgRateBurst
+	}
+	c.rateLast = now
+
+	if c.rateTokens < 1 {
+		return false
+	}
+	c.rateTokens--
+	return true
 }
 
 // closeSend closes the send channel exactly once, safely.
@@ -39,11 +64,11 @@ func (c *Client) closeSend() {
 
 // WSMessage is the envelope for all WebSocket protocol messages.
 type WSMessage struct {
-	Type     string          `json:"type"`
-	BattleID string          `json:"battle_id,omitempty"`
-	SenderID string          `json:"sender_id,omitempty"`
-	Payload  json.RawMessage `json:"payload,omitempty"`
-	Timestamp int64          `json:"ts,omitempty"`
+	Type      string          `json:"type"`
+	BattleID  string          `json:"battle_id,omitempty"`
+	SenderID  string          `json:"sender_id,omitempty"`
+	Payload   json.RawMessage `json:"payload,omitempty"`
+	Timestamp int64           `json:"ts,omitempty"`
 }
 
 var upgrader = websocket.Upgrader{
@@ -117,6 +142,9 @@ func (c *Client) readPump() {
 		}
 		// Reset read deadline on every real message (not just pongs)
 		c.conn.SetReadDeadline(time.Now().Add(pongWait))
+		if !c.allowMessage() {
+			continue // drop silently — client is exceeding the rate limit
+		}
 		c.hub.incoming <- ClientMessage{client: c, message: env}
 	}
 }
@@ -141,10 +169,12 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	fmt.Printf("ws client connected: %s\n", userID)
 
 	client := &Client{
-		id:   userID,
-		conn: conn,
-		send: make(chan []byte, 256),
-		hub:  h,
+		id:         userID,
+		conn:       conn,
+		send:       make(chan []byte, 256),
+		hub:        h,
+		rateTokens: msgRateBurst,
+		rateLast:   time.Now(),
 	}
 
 	h.register <- client

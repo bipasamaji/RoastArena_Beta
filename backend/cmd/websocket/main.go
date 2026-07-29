@@ -23,6 +23,15 @@ func main() {
 
 	cfg := config.Load()
 
+	if cfg.GeminiAPIKey == "" {
+		log.Println("=====================================================================")
+		log.Println("WARNING: GEMINI_API_KEY is not set.")
+		log.Println("RoastBot will never respond in bot matches (the cold-start fallback")
+		log.Println("for users with no human opponent available) — those matches will")
+		log.Println("silently sit with a bot that says nothing. Human vs human is unaffected.")
+		log.Println("=====================================================================")
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -41,6 +50,12 @@ func main() {
 	arena := realtime.NewHub(func(token string) (string, error) {
 		return jwtIssuer.ValidateAccessToken(token)
 	}, rdb)
+
+	// Restore hard-timeout timers for any battles that were already in
+	// progress before this process started (e.g. a deploy mid-battle) —
+	// without this they'd never time out, never get archived, and ELO would
+	// never resolve for those matches.
+	arena.RehydrateActiveBattles()
 
 	go arena.Run()
 	go arena.ListenToRedisPubSub()
