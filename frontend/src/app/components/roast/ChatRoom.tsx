@@ -1,10 +1,10 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useNavigate } from "react-router";
-import { ThumbsUp, ThumbsDown, Send, Smile, Clock, WifiOff, ClipboardCheck, ArrowLeft } from "lucide-react";
+import { ThumbsUp, ThumbsDown, Send, Smile, WifiOff, ClipboardCheck, ArrowLeft } from "lucide-react";
 import { useWS, type WSMessage } from "../../../app/WSContext";
 import { getStoredAccessToken } from "../../../store";
 import { ROUTES } from "../../../app/config";
-import { getMe } from "../../../services/api";
+import { getMe, getArenaStats } from "../../../services/api";
 import type { Character } from "../../../types";
 import { RA_COLORS, RA_FONTS, withAlpha } from "../../../app/theme";
 
@@ -92,10 +92,8 @@ function getMyUserId(): string {
   } catch { return ""; }
 }
 
-function formatTime(secs: number): string {
-  const m = Math.floor(Math.max(0, secs) / 60).toString().padStart(2, "0");
-  const s = (Math.max(0, secs) % 60).toString().padStart(2, "0");
-  return `${m}:${s}`;
+function initial(name: string): string {
+  return name.trim().charAt(0).toUpperCase() || "?";
 }
 
 function getCharacterEmoji(name: string): string {
@@ -211,14 +209,19 @@ function MsgBubble({ msg }: { msg: Message }) {
     );
   }
 
-  const accent = isUser ? RA_COLORS.pink : RA_COLORS.purple;
-  const bubbleBg = isUser ? withAlpha(RA_COLORS.pink, 0.16) : RA_COLORS.bgCard;
+  // Matches the reference design: you = lime accent on a dark card bubble,
+  // opponent = solid pink bubble with a purple shadow (and dark text, since
+  // the bubble itself is a solid light-ish pink).
+  const accent = isUser ? RA_COLORS.lime : RA_COLORS.pink;
+  const shadowColor = isUser ? RA_COLORS.lime : RA_COLORS.purple;
+  const bubbleBg = isUser ? RA_COLORS.bgCard : RA_COLORS.pink;
+  const bubbleText = isUser ? "oklch(0.95 0.01 90)" : RA_COLORS.bg;
 
   return (
     <div className={`flex ${isUser ? "flex-row-reverse" : "flex-row"} items-end gap-3 mb-1 animate-fade-in`}>
       <div className="w-11 h-11 rounded-full flex items-center justify-center text-xl shrink-0 mb-1"
         style={{
-          background: isUser ? RA_COLORS.pink : RA_COLORS.purple,
+          background: accent,
           boxShadow: `0 2px 12px ${withAlpha(accent, 0.3)}`, border: `2px solid ${RA_COLORS.cream}`,
         }}>
         {msg.avatar}
@@ -238,9 +241,9 @@ function MsgBubble({ msg }: { msg: Message }) {
           style={{
             background: bubbleBg, border: `3px solid ${withAlpha(RA_COLORS.cream, 0.5)}`,
             borderRadius: isUser ? "18px 18px 4px 18px" : "18px 18px 18px 4px",
-            boxShadow: `4px 4px 0 ${withAlpha(accent, 0.5)}`,
+            boxShadow: `4px 4px 0 ${withAlpha(shadowColor, 0.6)}`,
           }}>
-          <p style={{ color: "oklch(0.95 0.01 90)", fontSize: 14, lineHeight: 1.6, fontWeight: 500 }}>{msg.content}</p>
+          <p style={{ color: bubbleText, fontSize: 14, lineHeight: 1.6, fontWeight: isUser ? 500 : 600 }}>{msg.content}</p>
         </div>
         <ReactionPills reactions={msg.reactions} votes={msg.votes} align={isUser ? "right" : "left"} />
       </div>
@@ -377,6 +380,7 @@ export function ChatRoom({ battleId, isSpectator = false, onBattleEnd }: ChatRoo
 
   const [messages, setMessages] = useState<Message[]>([]);
   const [typing] = useState<{ name: string; side: "left" | "right" }[]>([]);
+  const [watching, setWatching] = useState<number | null>(null);
   const [remainingTime, setRemainingTime] = useState(BATTLE_DURATION);
   const [battleOver, setBattleOver] = useState(false);
   const [opponentDisconnected, setOpponentDisconnected] = useState(false);
@@ -430,6 +434,17 @@ export function ChatRoom({ battleId, isSpectator = false, onBattleEnd }: ChatRoo
       console.error("Failed to load cached characters:", e);
     }
   }, [battleId]);
+
+  // Live "watching" count for the header pill. There's no per-battle
+  // spectator broadcast from the backend, so this is the arena-wide total —
+  // real, just not battle-specific — rather than a fabricated number.
+  useEffect(() => {
+    let mounted = true;
+    const poll = () => getArenaStats().then((s) => { if (mounted) setWatching(s.total_spectators); }).catch(() => {});
+    poll();
+    const t = setInterval(poll, 10000);
+    return () => { mounted = false; clearInterval(t); };
+  }, []);
 
   // Auto-scroll to bottom on new messages
   useEffect(() => {
@@ -637,30 +652,16 @@ export function ChatRoom({ battleId, isSpectator = false, onBattleEnd }: ChatRoo
       <div style={{ position: "absolute", inset: 0, pointerEvents: "none", opacity: 0.5, backgroundImage: "radial-gradient(oklch(1 0 0 / 0.05) 1.6px, transparent 1.6px)", backgroundSize: "14px 14px" }} />
 
       {/* ── Header ── */}
-      <div className="flex items-center gap-4 py-3 px-5 shrink-0 relative"
-        style={{ borderBottom: `2px solid ${withAlpha(RA_COLORS.cream, 0.15)}`, background: RA_COLORS.bgDark }}>
-        {/* Character Title Matchup */}
-        <div className="flex items-center gap-2">
-          {yourCharacter && (
-            <span style={{ fontSize: 14, fontWeight: 700, color: RA_COLORS.cream, display: "flex", alignItems: "center", gap: 6 }}>
-              <span>{getCharacterEmoji(yourCharacter.name)}</span> {yourCharacter.name}
-            </span>
-          )}
-          {yourCharacter && opponentCharacter && <span style={{ fontSize: 11, color: RA_COLORS.creamFainter, fontWeight: 700, fontFamily: RA_FONTS.display }}>VS</span>}
-          {opponentCharacter && (
-            <span style={{ fontSize: 14, fontWeight: 700, color: RA_COLORS.pink, display: "flex", alignItems: "center", gap: 6 }}>
-              <span>{getCharacterEmoji(opponentCharacter.name)}</span> {opponentCharacter.name}
-            </span>
-          )}
-          {!yourCharacter && (
-            <span style={{ color: RA_COLORS.creamFaint, fontSize: 11, letterSpacing: "0.14em", fontWeight: 700, fontFamily: RA_FONTS.mono }}>
-              {battleId ? `BATTLE · ${battleId.slice(0, 8).toUpperCase()}` : "ROAST ARENA"}
-              {isSpectator && " · SPECTATING"}
-            </span>
-          )}
-        </div>
+      <div className="flex items-center gap-4 py-3 px-8 shrink-0 relative flex-wrap"
+        style={{ zIndex: 3 }}>
+        <button
+          onClick={() => navigate(ROUTES.HOME)}
+          style={{ fontFamily: RA_FONTS.display, fontSize: 17, color: RA_COLORS.cream, background: "none", border: "none", cursor: "pointer", padding: 0 }}
+        >
+          ROAST<span style={{ color: RA_COLORS.pink }}>ARENA</span>
+        </button>
 
-        <div className="h-px flex-1" style={{ background: `linear-gradient(90deg, transparent, ${withAlpha(RA_COLORS.pink, 0.2)})` }} />
+        <div className="h-px flex-1" style={{ background: `linear-gradient(90deg, transparent, ${withAlpha(RA_COLORS.pink, 0.15)}, transparent)` }} />
 
         {/* Roast Sheet Toggle Button */}
         {opponentCharacter && !isSpectator && (
@@ -677,20 +678,58 @@ export function ChatRoom({ battleId, isSpectator = false, onBattleEnd }: ChatRoo
           </button>
         )}
 
-        {/* Timer */}
-        <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl shrink-0"
-          style={{ background: "oklch(0.97 0.015 90 / 0.04)", border: "1px solid oklch(0.97 0.015 90 / 0.08)" }}>
-          <Clock size={12} style={{ color: timerColor }} />
-          <span style={{ color: timerColor, fontFamily: RA_FONTS.mono, fontSize: 13, fontWeight: 700, letterSpacing: "0.05em" }}>
-            {formatTime(remainingTime)}
-          </span>
+        <div className="flex items-center gap-1.5" style={{
+          padding: "7px 14px", borderRadius: 999, border: `3px solid ${withAlpha(RA_COLORS.cream, 0.35)}`,
+          background: RA_COLORS.bgCard, fontSize: 12, fontWeight: 700,
+        }}>
+          <span className="animate-pulse" style={{ width: 7, height: 7, borderRadius: "50%", background: RA_COLORS.pink, display: "inline-block" }} />
+          {watching !== null ? watching.toLocaleString() : "—"} WATCHING
+          {isSpectator && " · SPECTATING"}
         </div>
       </div>
 
-      {/* Timer bar */}
-      <div className="w-full h-1 shrink-0" style={{ background: "oklch(0.97 0.015 90 / 0.06)" }}>
-        <div className="h-full transition-all duration-1000"
-          style={{ width: `${timerPercent}%`, background: `linear-gradient(to right, ${withAlpha(timerColor, 0.8)}, ${timerColor})` }} />
+      {/* ── Round tracker ──
+          The design this is adapted from assumes a best-of-3 format (3 dots,
+          "ROUND X OF 3"). The backend only has a single continuous timed
+          round — no round boundaries, no per-round scoring — so this shows
+          one dot and drops the "OF 3" framing rather than displaying a
+          fictional round count. */}
+      <div className="shrink-0" style={{ position: "relative", zIndex: 2, maxWidth: 520, margin: "6px auto 20px", padding: "0 24px", textAlign: "center", width: "100%", boxSizing: "border-box" }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 10, marginBottom: 10 }}>
+          <div style={{ width: 14, height: 14, borderRadius: "50%", border: `2.5px solid ${RA_COLORS.cream}`, background: RA_COLORS.pink }} />
+        </div>
+        <div style={{ fontFamily: RA_FONTS.display, fontSize: 15, color: RA_COLORS.lime, marginBottom: 14 }}>
+          {opponentDisconnected ? "PAUSED" : "ROUND 1"}
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          <div style={{ flex: 1, height: 10, borderRadius: 999, border: `2px solid ${withAlpha(RA_COLORS.cream, 0.4)}`, background: RA_COLORS.bgCard, overflow: "hidden" }}>
+            <div className="transition-all duration-1000" style={{ width: `${timerPercent}%`, height: "100%", background: `linear-gradient(90deg, ${RA_COLORS.pink}, ${timerColor})` }} />
+          </div>
+          <div style={{ fontFamily: RA_FONTS.display, fontSize: 18, minWidth: 44, color: RA_COLORS.cream }}>{remainingTime}S</div>
+        </div>
+      </div>
+
+      {/* ── Duel header — who's fighting ── */}
+      <div className="shrink-0" style={{ position: "relative", zIndex: 2, maxWidth: 700, margin: "0 auto 20px", padding: "0 24px", width: "100%", boxSizing: "border-box", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <div style={{
+            width: 38, height: 38, borderRadius: "50%", border: `3px solid ${RA_COLORS.cream}`, background: RA_COLORS.lime,
+            display: "flex", alignItems: "center", justifyContent: "center", fontFamily: RA_FONTS.display, fontSize: 13, color: RA_COLORS.bg,
+          }}>
+            {yourCharacter ? getCharacterEmoji(yourCharacter.name) : initial(myAlias)}
+          </div>
+          <div style={{ fontWeight: 700, fontSize: 14.5 }}>{myAlias}</div>
+        </div>
+        <div style={{ fontFamily: RA_FONTS.display, fontSize: 13, color: RA_COLORS.creamFainter, transform: "rotate(-6deg)" }}>VS</div>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, flexDirection: "row-reverse" }}>
+          <div style={{
+            width: 38, height: 38, borderRadius: "50%", border: `3px solid ${RA_COLORS.cream}`, background: RA_COLORS.pink,
+            display: "flex", alignItems: "center", justifyContent: "center", fontFamily: RA_FONTS.display, fontSize: 13, color: RA_COLORS.cream,
+          }}>
+            {opponentCharacter ? getCharacterEmoji(opponentCharacter.name) : initial(opponentAlias)}
+          </div>
+          <div style={{ fontWeight: 700, fontSize: 14.5 }}>{opponentAlias}</div>
+        </div>
       </div>
 
       {/* ── Opponent Disconnected Banner ── */}
