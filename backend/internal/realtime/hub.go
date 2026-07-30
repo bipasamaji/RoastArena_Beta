@@ -284,13 +284,15 @@ func (h *Hub) Run() {
 				if err == nil {
 					fighter1 := info["fighter1"]
 					fighter2 := info["fighter2"]
+					fighter1Alias := info["fighter1_alias"]
+					fighter2Alias := info["fighter2_alias"]
 					rolesJSON := info["roles"]
 
 					var roles MatchRoles
 					if rolesJSON != "" && json.Unmarshal([]byte(rolesJSON), &roles) == nil {
 						match := h.matches[pendingBattle]
 						if match == nil {
-							match = &Match{ID: pendingBattle, Roles: roles}
+							match = &Match{ID: pendingBattle, Roles: roles, Player1Alias: fighter1Alias, Player2Alias: fighter2Alias}
 							h.matches[pendingBattle] = match
 						}
 						if match.Player1 == nil || match.Player2 == nil {
@@ -318,6 +320,8 @@ func (h *Hub) Run() {
 							OpponentCharacter: oppChar,
 							Fighter1:          fighter1,
 							Fighter2:          fighter2,
+							Fighter1Alias:     fighter1Alias,
+							Fighter2Alias:     fighter2Alias,
 						}
 						msgBytes, _ := json.Marshal(msg)
 						safeWrite(client.send, msgBytes)
@@ -470,6 +474,10 @@ func (h *Hub) Run() {
 							MatchID:           battleID,
 							YourCharacter:     roles.Player1,
 							OpponentCharacter: roles.Player2,
+							Fighter1:          info["fighter1"],
+							Fighter2:          info["fighter2"],
+							Fighter1Alias:     info["fighter1_alias"],
+							Fighter2Alias:     info["fighter2_alias"],
 						}
 						msgBytes, _ := json.Marshal(msgDto)
 						safeWrite(msg.client.send, msgBytes)
@@ -502,6 +510,31 @@ func (h *Hub) Run() {
 				}
 				// Inject authenticated sender identity — never trust client-supplied sender_id
 				msg.message.SenderID = msg.client.id
+
+				// Never trust the client-supplied display name either — swap
+				// in the alias resolved once at match-creation time (see
+				// Matchmaker.resolveAliases), read here purely from memory.
+				if match, ok := h.matches[battleID]; ok {
+					var alias string
+					switch msg.client {
+					case match.Player1:
+						alias = match.Player1Alias
+					case match.Player2:
+						alias = match.Player2Alias
+					}
+					if alias != "" {
+						var chatPayload struct {
+							Content  string `json:"content"`
+							Username string `json:"username"`
+						}
+						if json.Unmarshal(msg.message.Payload, &chatPayload) == nil {
+							chatPayload.Username = alias
+							if updated, marshalErr := json.Marshal(chatPayload); marshalErr == nil {
+								msg.message.Payload = updated
+							}
+						}
+					}
+				}
 
 				data, err := json.Marshal(msg.message)
 				if err != nil {
@@ -556,11 +589,13 @@ func (h *Hub) Run() {
 			switch base.Type {
 			case "match_found":
 				var payload struct {
-					Type     string     `json:"type"`
-					BattleID string     `json:"battle_id"`
-					Fighter1 string     `json:"fighter1"`
-					Fighter2 string     `json:"fighter2"`
-					Roles    MatchRoles `json:"roles"`
+					Type          string     `json:"type"`
+					BattleID      string     `json:"battle_id"`
+					Fighter1      string     `json:"fighter1"`
+					Fighter2      string     `json:"fighter2"`
+					Fighter1Alias string     `json:"fighter1_alias"`
+					Fighter2Alias string     `json:"fighter2_alias"`
+					Roles         MatchRoles `json:"roles"`
 				}
 				if err := json.Unmarshal(payloadBytes, &payload); err != nil {
 					continue
@@ -574,6 +609,8 @@ func (h *Hub) Run() {
 				h.rdb.HSet(context.Background(), infoKey,
 					"fighter1", payload.Fighter1,
 					"fighter2", payload.Fighter2,
+					"fighter1_alias", payload.Fighter1Alias,
+					"fighter2_alias", payload.Fighter2Alias,
 					"started_at", fmt.Sprintf("%d", startedAt.Unix()),
 					"roles", string(rolesBytes),
 				)
@@ -605,10 +642,12 @@ func (h *Hub) Run() {
 
 				// Create the Match struct and store in hub
 				match := &Match{
-					ID:      payload.BattleID,
-					Player1: p1,
-					Player2: p2,
-					Roles:   payload.Roles,
+					ID:           payload.BattleID,
+					Player1:      p1,
+					Player2:      p2,
+					Player1Alias: payload.Fighter1Alias,
+					Player2Alias: payload.Fighter2Alias,
+					Roles:        payload.Roles,
 				}
 				h.matches[payload.BattleID] = match
 
@@ -623,6 +662,8 @@ func (h *Hub) Run() {
 						OpponentCharacter: payload.Roles.Player2,
 						Fighter1:          payload.Fighter1,
 						Fighter2:          payload.Fighter2,
+						Fighter1Alias:     payload.Fighter1Alias,
+						Fighter2Alias:     payload.Fighter2Alias,
 					}
 					msgBytes1, _ := json.Marshal(msg1)
 					safeWrite(p1.send, msgBytes1)
@@ -635,6 +676,8 @@ func (h *Hub) Run() {
 						OpponentCharacter: payload.Roles.Player1,
 						Fighter1:          payload.Fighter1,
 						Fighter2:          payload.Fighter2,
+						Fighter1Alias:     payload.Fighter1Alias,
+						Fighter2Alias:     payload.Fighter2Alias,
 					}
 					msgBytes2, _ := json.Marshal(msg2)
 					safeWrite(p2.send, msgBytes2)

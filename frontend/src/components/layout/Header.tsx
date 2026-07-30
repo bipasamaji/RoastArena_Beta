@@ -3,7 +3,7 @@ import { Link, useLocation, useNavigate } from "react-router";
 import { useState, useEffect } from "react";
 import { ROUTES } from "../../app/config";
 import { getArenaStats, logout } from "../../services/api";
-import { getStoredAccessToken, clearStoredAccessToken } from "../../store";
+import { getStoredAccessToken, clearStoredAccessToken, AUTH_CHANGED_EVENT } from "../../store";
 import { RoastLogo } from "../RoastLogo/RoastLogo";
 import { RA_COLORS, RA_FONTS } from "../../app/theme";
 
@@ -17,12 +17,25 @@ export function Header() {
   const location = useLocation();
   const navigate = useNavigate();
   const [spectators, setSpectators] = useState<number>(0);
-  const isLoggedIn = Boolean(getStoredAccessToken());
+  const [isLoggedIn, setIsLoggedIn] = useState<boolean>(() => Boolean(getStoredAccessToken()));
 
   useEffect(() => {
     getArenaStats()
       .then((stats) => setSpectators(stats.total_spectators))
       .catch(() => {});
+  }, []);
+
+  // Re-check on explicit token changes (e.g. persistAccessToken firing after
+  // the OAuth redirect lands, well after this component's first render) and
+  // on the native storage event (keeps other tabs in sync too).
+  useEffect(() => {
+    const sync = () => setIsLoggedIn(Boolean(getStoredAccessToken()));
+    window.addEventListener(AUTH_CHANGED_EVENT, sync);
+    window.addEventListener("storage", sync);
+    return () => {
+      window.removeEventListener(AUTH_CHANGED_EVENT, sync);
+      window.removeEventListener("storage", sync);
+    };
   }, []);
 
   const handleLogout = async () => {

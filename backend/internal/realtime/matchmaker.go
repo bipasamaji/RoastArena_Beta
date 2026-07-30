@@ -8,6 +8,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/RajThak-998/rhy/backend/internal/user"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
@@ -28,12 +29,33 @@ import (
 // ELOs are batch-fetched from Postgres each tick so the matchmaker always
 // uses the authoritative value, not a stale cached one.
 type Matchmaker struct {
-	rdb *redis.Client
-	db  *pgxpool.Pool
+	rdb  *redis.Client
+	db   *pgxpool.Pool
+	repo *user.UserRepository
 }
 
 func NewMatchmaker(rdb *redis.Client, db *pgxpool.Pool) *Matchmaker {
-	return &Matchmaker{rdb: rdb, db: db}
+	return &Matchmaker{rdb: rdb, db: db, repo: user.NewUserRepository(db)}
+}
+
+// resolveAliases returns the display aliases for a match's two fighters,
+// checking Redis first (see UserRepository.GetAliasesCached) and only
+// hitting Postgres for cache misses. BotUserID is special-cased since it
+// isn't a real row in the users table.
+func (m *Matchmaker) resolveAliases(ctx context.Context, id1, id2 string) (alias1, alias2 string) {
+	if id1 == BotUserID {
+		_, alias2, _ = m.repo.GetAliasesCached(ctx, m.rdb, id2, id2)
+		return BotAlias, alias2
+	}
+	if id2 == BotUserID {
+		alias1, _, _ = m.repo.GetAliasesCached(ctx, m.rdb, id1, id1)
+		return alias1, BotAlias
+	}
+	a1, a2, err := m.repo.GetAliasesCached(ctx, m.rdb, id1, id2)
+	if err != nil {
+		fmt.Printf("[Matchmaker] alias lookup failed for %s/%s: %v\n", id1, id2, err)
+	}
+	return a1, a2
 }
 
 // queueEntry is a snapshot of one user's queue state for a single tick.
@@ -194,12 +216,16 @@ func (m *Matchmaker) createBotMatch(ctx context.Context, human queueEntry) {
 		fmt.Printf("[Matchmaker] failed to remove matched user from queue for bot match: %v\n", err)
 	}
 
+	alias1, alias2 := m.resolveAliases(ctx, human.userID, BotUserID)
+
 	payload := map[string]interface{}{
-		"type":      "match_found",
-		"battle_id": battleID,
-		"fighter1":  human.userID,
-		"fighter2":  BotUserID,
-		"roles":     roles,
+		"type":           "match_found",
+		"battle_id":      battleID,
+		"fighter1":       human.userID,
+		"fighter2":       BotUserID,
+		"fighter1_alias": alias1,
+		"fighter2_alias": alias2,
+		"roles":          roles,
 	}
 	data, _ := json.Marshal(payload)
 	m.rdb.Publish(ctx, "events:matchmaking", data)
@@ -224,12 +250,16 @@ func (m *Matchmaker) createMatch(ctx context.Context, a, b queueEntry) {
 		// Publish anyway — the hub will handle duplicate-queue guards
 	}
 
+	alias1, alias2 := m.resolveAliases(ctx, a.userID, b.userID)
+
 	payload := map[string]interface{}{
-		"type":      "match_found",
-		"battle_id": battleID,
-		"fighter1":  a.userID,
-		"fighter2":  b.userID,
-		"roles":     roles,
+		"type":           "match_found",
+		"battle_id":      battleID,
+		"fighter1":       a.userID,
+		"fighter2":       b.userID,
+		"fighter1_alias": alias1,
+		"fighter2_alias": alias2,
+		"roles":          roles,
 	}
 	data, _ := json.Marshal(payload)
 	m.rdb.Publish(ctx, "events:matchmaking", data)

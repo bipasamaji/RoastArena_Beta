@@ -5,15 +5,30 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"math/rand"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
 )
 
 var ErrUserNotFound = errors.New("user not found")
 var ErrOTPAlreadyConsumed = errors.New("otp already consumed")
+
+var aliasAdjectives = []string{"Savage", "Ghost", "Toxic", "Silent", "Hyper", "Frosty"}
+var aliasNouns = []string{"Mind", "Flame", "Wizard", "Assassin", "Burner", "Royal"}
+
+// GenerateAlias creates a default account alias (e.g. "SavageBurner_123")
+// assigned at signup, before a user has picked anything themselves.
+func GenerateAlias() string {
+	r := rand.New(rand.NewSource(time.Now().UnixNano()))
+	adj := aliasAdjectives[r.Intn(len(aliasAdjectives))]
+	noun := aliasNouns[r.Intn(len(aliasNouns))]
+	num := r.Intn(900) + 100 // 3-digit suffix
+	return fmt.Sprintf("%s%s_%d", adj, noun, num)
+}
 
 type UserRepository struct {
 	pool *pgxpool.Pool
@@ -189,7 +204,7 @@ ON CONFLICT (email_hash) DO UPDATE SET email_hash = EXCLUDED.email_hash
 RETURNING id, email_hash, alias, verified, created_at
 `
 	var u User
-	alias := "player_" + uuid.NewString()[:8]
+	alias := GenerateAlias()
 
 	err := r.pool.QueryRow(ctx, q, emailHash, alias).Scan(
 		&u.ID, &u.EmailHash, &u.Alias, &u.Verified, &u.CreatedAt,
@@ -306,4 +321,52 @@ func (r *UserRepository) GetElos(ctx context.Context, id1, id2 string) (elo1, el
 		eloMap[id] = elo
 	}
 	return eloMap[id1], eloMap[id2], rows.Err()
+}
+
+// aliasCacheTTL is how long a resolved alias is cached in Redis before a
+// fresh Postgres lookup is allowed. There's no alias-editing endpoint today,
+// so aliases are effectively immutable — this just bounds staleness for
+// whenever that changes.
+const aliasCacheTTL = 1 * time.Hour
+
+func aliasCacheKey(id string) string { return "user:alias:" + id }
+
+// GetAliasesCached resolves both users' aliases, checking Redis first and
+// only falling back to a single batched Postgres query for whichever IDs
+// missed cache. Mirrors GetElos' batching shape, but with a cache layer in
+// front since aliases (unlike ELO) don't change per-battle.
+func (r *UserRepository) GetAliasesCached(ctx context.Context, rdb *redis.Client, id1, id2 string) (alias1, alias2 string, err error) {
+	aliases := make(map[string]string, 2)
+	var misses []string
+
+	for _, id := range []string{id1, id2} {
+		if cached, cacheErr := rdb.Get(ctx, aliasCacheKey(id)).Result(); cacheErr == nil && cached != "" {
+			aliases[id] = cached
+		} else {
+			misses = append(misses, id)
+		}
+	}
+
+	if len(misses) > 0 {
+		const q = `SELECT id, alias FROM users WHERE id = ANY($1::uuid[])`
+		rows, queryErr := r.pool.Query(ctx, q, misses)
+		if queryErr != nil {
+			return "", "", queryErr
+		}
+		for rows.Next() {
+			var id, alias string
+			if scanErr := rows.Scan(&id, &alias); scanErr != nil {
+				rows.Close()
+				return "", "", scanErr
+			}
+			aliases[id] = alias
+			rdb.Set(ctx, aliasCacheKey(id), alias, aliasCacheTTL)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return "", "", err
+		}
+	}
+
+	return aliases[id1], aliases[id2], nil
 }

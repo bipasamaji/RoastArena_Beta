@@ -21,10 +21,12 @@ type MatchRoles struct {
 
 // Match stores the battle ID, participating clients, and assigned characters.
 type Match struct {
-	ID      string
-	Player1 *Client
-	Player2 *Client
-	Roles   MatchRoles
+	ID           string
+	Player1      *Client
+	Player2      *Client
+	Player1Alias string
+	Player2Alias string
+	Roles        MatchRoles
 }
 
 // MatchFoundMessage represents the WebSocket DTO for matchmaking success.
@@ -35,6 +37,11 @@ type MatchFoundMessage struct {
 	OpponentCharacter Character `json:"opponentCharacter"`
 	Fighter1          string    `json:"fighter1,omitempty"`
 	Fighter2          string    `json:"fighter2,omitempty"`
+	// Fighter1Alias/Fighter2Alias are the fighters' real account aliases,
+	// resolved server-side (see Matchmaker.resolveAliases) — never trust a
+	// client-supplied display name for who's actually in the battle.
+	Fighter1Alias string `json:"fighter1Alias,omitempty"`
+	Fighter2Alias string `json:"fighter2Alias,omitempty"`
 }
 
 // CharacterPool contains famous personalities and fictional characters.

@@ -60,6 +60,8 @@ export interface WSMessage {
   opponentCharacter?: Character;
   fighter1?: string;
   fighter2?: string;
+  fighter1Alias?: string;
+  fighter2Alias?: string;
   // battle_result — published once the archiver's AI judge has decided a winner
   winner_id?: string;
   loser_id?: string;

@@ -204,11 +204,13 @@ func (h *Handler) liveBattles(w http.ResponseWriter, r *http.Request) {
 	}
 
 	type liveBattle struct {
-		BattleID string `json:"battle_id"`
-		Fighter1 string `json:"fighter1"`
-		Fighter2 string `json:"fighter2"`
-		StartedAt string `json:"started_at"`
-		Spectators int64 `json:"spectators"`
+		BattleID      string `json:"battle_id"`
+		Fighter1      string `json:"fighter1"`
+		Fighter2      string `json:"fighter2"`
+		Fighter1Alias string `json:"fighter1_alias"`
+		Fighter2Alias string `json:"fighter2_alias"`
+		StartedAt     string `json:"started_at"`
+		Spectators    int64  `json:"spectators"`
 	}
 
 	battles := make([]liveBattle, 0, len(battleIDs))
@@ -223,11 +225,13 @@ func (h *Handler) liveBattles(w http.ResponseWriter, r *http.Request) {
 		specCount, _ := h.rdb.SCard(ctx, "battle:"+battleID+":spectators").Result()
 
 		battles = append(battles, liveBattle{
-			BattleID:   battleID,
-			Fighter1:   fields["fighter1"],
-			Fighter2:   fields["fighter2"],
-			StartedAt:  fields["started_at"],
-			Spectators: specCount,
+			BattleID:      battleID,
+			Fighter1:      fields["fighter1"],
+			Fighter2:      fields["fighter2"],
+			Fighter1Alias: fields["fighter1_alias"],
+			Fighter2Alias: fields["fighter2_alias"],
+			StartedAt:     fields["started_at"],
+			Spectators:    specCount,
 		})
 	}
 

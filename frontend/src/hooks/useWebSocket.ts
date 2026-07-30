@@ -23,6 +23,8 @@ export interface WSMessage {
   opponentCharacter?: Character;
   fighter1?: string;
   fighter2?: string;
+  fighter1Alias?: string;
+  fighter2Alias?: string;
 }
 
 type MessageHandler = (msg: WSMessage) => void;

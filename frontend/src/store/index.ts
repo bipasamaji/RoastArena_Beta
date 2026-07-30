@@ -40,14 +40,28 @@ export function isAccessTokenExpired(token: string, skewSeconds = 30): boolean {
   return payload.exp <= nowSeconds + skewSeconds;
 }
 
+// Fired whenever the stored access token changes, so components that read
+// getStoredAccessToken() once at render time (e.g. Header) can react instead
+// of staying stuck on a stale snapshot — most notably right after the OAuth
+// redirect lands on "/" and persistAccessToken runs in an effect, well after
+// Header's own first render already ran with no token present.
+export const AUTH_CHANGED_EVENT = "roast-arena:auth-changed";
+
+function notifyAuthChanged() {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new Event(AUTH_CHANGED_EVENT));
+}
+
 export function persistAccessToken(token: string) {
   if (!canUseStorage()) return;
   window.localStorage.setItem(ACCESS_TOKEN_KEY, token);
+  notifyAuthChanged();
 }
 
 export function clearStoredAccessToken() {
   if (!canUseStorage()) return;
   window.localStorage.removeItem(ACCESS_TOKEN_KEY);
+  notifyAuthChanged();
 }
 
 export type RootState = {

@@ -181,6 +181,8 @@ export interface LiveBattle {
   battle_id: string;
   fighter1: string;
   fighter2: string;
+  fighter1_alias?: string;
+  fighter2_alias?: string;
   started_at: string;
   spectators: number;
 }
