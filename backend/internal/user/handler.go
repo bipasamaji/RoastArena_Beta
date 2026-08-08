@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -49,7 +50,7 @@ func (h *Handler) cors(next http.HandlerFunc) http.HandlerFunc {
 			w.Header().Set("Access-Control-Allow-Origin", allowed)
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
 			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
-			w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, PATCH, OPTIONS")
 		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
@@ -92,12 +93,20 @@ func writeJSON(w http.ResponseWriter, v any) {
 
 // ─── Handlers ─────────────────────────────────────────────────────────────────
 
-// GET /api/me  — returns the authenticated user's full profile.
+// GET /api/me — returns the authenticated user's full profile.
+// PATCH /api/me — updates editable profile fields (currently just the alias).
 func (h *Handler) me(w http.ResponseWriter, r *http.Request, userID string) {
-	if r.Method != http.MethodGet {
+	switch r.Method {
+	case http.MethodGet:
+		h.getMe(w, r, userID)
+	case http.MethodPatch:
+		h.updateMe(w, r, userID)
+	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
 	}
+}
+
+func (h *Handler) getMe(w http.ResponseWriter, r *http.Request, userID string) {
 	u, err := h.repo.GetUserProfile(r.Context(), userID)
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
@@ -135,6 +144,49 @@ func (h *Handler) me(w http.ResponseWriter, r *http.Request, userID string) {
 		CreatedAt:    u.CreatedAt,
 		LastActive:   u.LastActive,
 	})
+}
+
+var aliasPattern = regexp.MustCompile(`^[A-Za-z0-9_ ]{3,20}$`)
+
+type updateMeInput struct {
+	Alias string `json:"alias"`
+}
+
+// PATCH /api/me — updates the caller's alias. Only the alias is editable
+// today; email/verification fields are set by the auth flow and can't be
+// changed here.
+func (h *Handler) updateMe(w http.ResponseWriter, r *http.Request, userID string) {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	defer r.Body.Close()
+
+	var in updateMeInput
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&in); err != nil {
+		http.Error(w, "bad payload", http.StatusBadRequest)
+		return
+	}
+
+	alias := strings.TrimSpace(in.Alias)
+	if !aliasPattern.MatchString(alias) {
+		http.Error(w, "alias must be 3-20 characters (letters, numbers, spaces, underscores)", http.StatusBadRequest)
+		return
+	}
+
+	u, err := h.repo.UpdateAlias(r.Context(), h.rdb, userID, alias)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrUserNotFound):
+			http.Error(w, "user not found", http.StatusNotFound)
+		case errors.Is(err, ErrAliasTaken):
+			http.Error(w, "that name is already taken", http.StatusConflict)
+		default:
+			http.Error(w, "internal error", http.StatusInternalServerError)
+		}
+		return
+	}
+
+	writeJSON(w, map[string]string{"id": u.ID.String(), "alias": u.Alias})
 }
 
 // GET /api/leaderboard?limit=50  — returns top players sorted by elo.

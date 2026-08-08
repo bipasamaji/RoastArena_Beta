@@ -2,9 +2,9 @@ package auth
 
 import (
 	"context"
-	"crypto/hmac"
+	"crypto/rand"
+	"encoding/base64"
 	"errors"
-	"log"
 	"strings"
 	"time"
 
@@ -12,169 +12,36 @@ import (
 )
 
 type Service struct {
-	repo       *user.UserRepository
-	mailer     Mailer
-	tokens     TokenIssuer
-	otpLimiter *otpRateLimiter
+	repo   *user.UserRepository
+	tokens TokenIssuer
 
-	otpTTL         time.Duration
-	otpPepper      string
-	accessTTL      time.Duration
-	refreshTTL     time.Duration
-	maxOTPAttempts int
+	accessTTL  time.Duration
+	refreshTTL time.Duration
 }
 
 func NewService(
 	repo *user.UserRepository,
-	mailer Mailer,
 	tokens TokenIssuer,
-	otpTTL, accessTTL, refreshTTL time.Duration,
-	otpPepper string,
+	accessTTL, refreshTTL time.Duration,
 ) *Service {
 	return &Service{
-		repo:           repo,
-		mailer:         mailer,
-		tokens:         tokens,
-		otpLimiter:     newOTPRateLimiter(15*time.Minute, 5, 20),
-		otpTTL:         otpTTL,
-		otpPepper:      otpPepper,
-		accessTTL:      accessTTL,
-		refreshTTL:     refreshTTL,
-		maxOTPAttempts: 5,
+		repo:       repo,
+		tokens:     tokens,
+		accessTTL:  accessTTL,
+		refreshTTL: refreshTTL,
 	}
-}
-
-
-func (s *Service) RequestEmailOTP(ctx context.Context, email, ip string) error {
-	email = normalizeEmail(email)
-	emailHash := HashEmail(email)
-	maskedEmail := maskEmail(email)
-
-	if !s.otpLimiter.Allow(ctx, emailHash, ip) {
-		log.Printf("auth otp rate-limited email=%s ip=%s", maskedEmail, ip)
-		return nil
-	}
-
-	otp, err := genOTP()
-	if err != nil {
-		log.Printf("auth otp generate failed email=%s err=%v", maskedEmail, err)
-		return err
-	}
-
-	otpHash := hashOTP(email, otp, s.otpPepper)
-	if err := s.repo.CreateOTPChallenge(ctx, emailHash, otpHash, time.Now().Add(s.otpTTL)); err != nil {
-		log.Printf("auth otp store failed email=%s err=%v", maskedEmail, err)
-		return err
-	}
-
-	// Print OTP prominently for local development
-	log.Printf("\n=========================================\n")
-	log.Printf("🔥 DEV MODE: OTP for %s is: %s", email, otp)
-	log.Printf("=========================================\n")
-
-	// Send email asynchronously so that SMTP timeouts don't hang the user's API request
-	go func() {
-		if err := s.mailer.SendOTP(context.Background(), email, otp); err != nil {
-			log.Printf("auth otp send failed email=%s err=%v", maskedEmail, err)
-		} else {
-			log.Printf("auth otp sent email=%s", maskedEmail)
-		}
-	}()
-
-	return nil
-}
-
-
-
-func maskEmail(email string) string {
-	at := strings.Index(email, "@")
-	if at <= 1 {
-		return "***"
-	}
-
-	local := email[:at]
-	domain := email[at+1:]
-
-	if len(local) <= 2 {
-		return local[:1] + "***@" + domain
-	}
-
-	return local[:1] + "***" + local[len(local)-1:] + "@" + domain
 }
 
 func normalizeEmail(email string) string {
 	return strings.ToLower(strings.TrimSpace(email))
 }
 
-func normalizeOTP(otp string) string {
-	return strings.TrimSpace(otp)
-}
-
-
-func (s *Service) VerifyEmailOTP(
-	ctx context.Context,
-	email, otp, userAgent, ip string,
-) (accessToken, refreshToken string, err error) {
-	email = normalizeEmail(email)
-	emailHash := HashEmail(email)
-	otp = normalizeOTP(otp)
-	maskedEmail := maskEmail(email)
-
-	ch, err := s.repo.GetLatestActiveOTPChallenge(ctx, emailHash)
-	if err != nil {
-		log.Printf("auth otp verify failed email=%s reason=no_challenge err=%v", maskedEmail, err)
-		return "", "", errors.New("invalid otp")
+func genRefreshToken() (string, error) {
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
 	}
-	if ch.ExpiresAt.Before(time.Now()) {
-		log.Printf("auth otp verify failed email=%s reason=expired challenge_id=%s", maskedEmail, ch.ID)
-		return "", "", errors.New("otp expired")
-	}
-	if ch.Attempts >= s.maxOTPAttempts {
-		log.Printf("auth otp verify failed email=%s reason=attempts_exceeded challenge_id=%s attempts=%d", maskedEmail, ch.ID, ch.Attempts)
-		return "", "", errors.New("otp attempts exceeded")
-	}
-
-	expected := hashOTP(email, otp, s.otpPepper)
-	if !hmac.Equal([]byte(ch.OTPHash), []byte(expected)) {
-		_ = s.repo.IncrementOTPAttempts(ctx, ch.ID)
-		log.Printf("auth otp verify failed email=%s reason=hash_mismatch challenge_id=%s", maskedEmail, ch.ID)
-		return "", "", errors.New("invalid otp")
-	}
-
-	if err := s.repo.ConsumeOTPChallenge(ctx, ch.ID); err != nil {
-		if errors.Is(err, user.ErrOTPAlreadyConsumed) {
-			log.Printf("auth otp verify failed email=%s reason=already_consumed challenge_id=%s", maskedEmail, ch.ID)
-			return "", "", errors.New("invalid otp")
-		}
-		log.Printf("auth otp consume failed email=%s challenge_id=%s err=%v", maskedEmail, ch.ID, err)
-		return "", "", err
-	}
-
-	u, err := s.repo.GetOrCreateUserByEmail(ctx, emailHash)
-	if err != nil {
-		log.Printf("auth otp verify failed email=%s reason=get_or_create_user err=%v", maskedEmail, err)
-		return "", "", err
-	}
-
-	accessToken, err = s.tokens.NewAccessToken(u.ID.String(), u.EmailHash, s.accessTTL)
-	if err != nil {
-		log.Printf("auth otp verify failed email=%s reason=access_token err=%v", maskedEmail, err)
-		return "", "", err
-	}
-
-	refreshToken, err = genRefreshToken()
-	if err != nil {
-		log.Printf("auth otp verify failed email=%s reason=refresh_token_gen err=%v", maskedEmail, err)
-		return "", "", err
-	}
-
-	if err := s.repo.CreateSession(ctx, u.ID.String(), refreshToken, userAgent, ip, time.Now().Add(s.refreshTTL)); err != nil {
-		log.Printf("auth otp verify failed email=%s reason=create_session err=%v", maskedEmail, err)
-		return "", "", err
-	}
-
-	log.Printf("auth otp verified email=%s user_id=%s", maskedEmail, u.ID)
-	return accessToken, refreshToken, nil
+	return base64.RawURLEncoding.EncodeToString(buf), nil
 }
 
 func (s *Service) Refresh(

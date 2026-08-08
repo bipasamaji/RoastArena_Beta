@@ -30,25 +30,41 @@ export default function HomePage() {
     getLiveBattles().then((res) => setLiveBattles(res.battles ?? [])).catch(() => {});
   }, []);
 
+  // Consume the OAuth redirect via react-router's own search-param/navigate
+  // APIs rather than raw window.history.replaceState — mutating the URL bar
+  // directly leaves the router's internal location out of sync with the real
+  // URL until the next full reload, which is what made the post-login state
+  // (e.g. Header's logged-in view, or navigating onward) unreliable without
+  // a manual refresh. Runs once on mount since this only ever matters right
+  // after the backend redirects back here.
   useEffect(() => {
-    const url = new URL(window.location.href);
-    const tokenFromQuery = url.searchParams.get("accessToken") ?? url.searchParams.get("token");
-    const authError = url.searchParams.get("error");
-    const authProvider = url.searchParams.get("auth_provider");
+    const tokenFromQuery = searchParams.get("accessToken") ?? searchParams.get("token");
+    const authError = searchParams.get("error");
+    const authProvider = searchParams.get("auth_provider");
+    const next = searchParams.get("next");
 
     if (tokenFromQuery) {
       persistAccessToken(tokenFromQuery);
-      url.searchParams.delete("accessToken");
-      url.searchParams.delete("token");
-      url.searchParams.delete("auth_provider");
-      window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
+      if (next && next.startsWith("/") && !next.startsWith("//")) {
+        navigate(next, { replace: true });
+        return;
+      }
+      const remaining = new URLSearchParams(searchParams);
+      remaining.delete("accessToken");
+      remaining.delete("token");
+      remaining.delete("auth_provider");
+      remaining.delete("next");
+      setSearchParams(remaining, { replace: true });
       return;
     }
     if (authError && authProvider === "google") {
-      url.searchParams.delete("error");
-      url.searchParams.delete("auth_provider");
-      window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
+      const remaining = new URLSearchParams(searchParams);
+      remaining.delete("error");
+      remaining.delete("auth_provider");
+      remaining.delete("next");
+      setSearchParams(remaining, { replace: true });
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Bounced here by RequireAuth (or the header's Battle button) while logged
@@ -82,7 +98,7 @@ export default function HomePage() {
 
   return (
     <div style={{ minHeight: "100vh", background: RA_COLORS.bg, position: "relative", overflow: "hidden", color: RA_COLORS.cream, fontFamily: RA_FONTS.body }}>
-      <AuthPage isOpen={showAuth} onClose={() => setShowAuth(false)} />
+      <AuthPage isOpen={showAuth} onClose={() => setShowAuth(false)} next={ROUTES.MATCHMAKING} />
 
       <div style={RA_DOT_BG} />
       <div style={{ position: "absolute", top: "-10%", right: "-8%", width: 520, height: 520, borderRadius: "50%", background: `radial-gradient(circle, ${withAlpha(RA_COLORS.purple, 0.35)}, transparent 70%)`, pointerEvents: "none" }} />

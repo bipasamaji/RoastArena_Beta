@@ -101,23 +101,15 @@ export async function apiFetch<T>(
 
 // ─── Auth ─────────────────────────────────────────────────────────────────────
 
-export function requestEmailOtp(email: string) {
-  return apiFetch<{ status: string }>("/auth/email/request-otp", {
-    method: "POST",
-    body: JSON.stringify({ email }),
-  });
-}
-
-export function verifyEmailOtp(email: string, otp: string) {
-  return apiFetch<{ access_token: string }>("/auth/email/verify-otp", {
-    method: "POST",
-    body: JSON.stringify({ email, otp }),
-  });
-}
-
-export function getGoogleOAuthUrl() {
-  const redirectUri = `${window.location.origin}/?auth_provider=google`;
-  const encodedRedirect = encodeURIComponent(redirectUri);
+// `next` is where the app should land once the OAuth round trip completes
+// (e.g. "/matchmaking") — the backend echoes any extra query params on
+// `redirect_uri` back unchanged, so HomePage can pick it up and navigate
+// straight there instead of stranding the user on "/".
+export function getGoogleOAuthUrl(next?: string) {
+  const redirect = new URL("/", window.location.origin);
+  redirect.searchParams.set("auth_provider", "google");
+  if (next) redirect.searchParams.set("next", next);
+  const encodedRedirect = encodeURIComponent(redirect.toString());
   return `${API_BASE_URL}/auth/oauth/google/start?redirect_uri=${encodedRedirect}`;
 }
 
@@ -155,6 +147,13 @@ export interface UserProfile {
 
 export function getMe(): Promise<UserProfile> {
   return apiFetch<UserProfile>("/api/me");
+}
+
+export function updateAlias(alias: string): Promise<{ id: string; alias: string }> {
+  return apiFetch<{ id: string; alias: string }>("/api/me", {
+    method: "PATCH",
+    body: JSON.stringify({ alias }),
+  });
 }
 
 // ─── Leaderboard ──────────────────────────────────────────────────────────────

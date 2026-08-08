@@ -268,7 +268,7 @@ export function MatchmakingScreen({ onCancel, onMatchFound }: Props) {
           className="flex gap-3 mt-8 flex-wrap justify-center"
         >
           {[
-            { label: "TIMER", value: "60s" },
+            { label: "TIMER", value: "3:00" },
             { label: "OPPONENT", value: "REAL / BOT" },
             { label: "JUDGED BY", value: "AI" },
           ].map((chip) => (

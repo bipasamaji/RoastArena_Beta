@@ -1,21 +1,5 @@
 -- 002_auth_passwordless.sql
 
-
--- Email OTP challenges
-CREATE TABLE IF NOT EXISTS email_otp_challenges (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),                                                                                              
-    email_hash TEXT NOT NULL,
-    otp_hash TEXT NOT NULL,
-    purpose TEXT NOT NULL DEFAULT 'login',
-    attempts INT NOT NULL DEFAULT 0,
-    expires_at TIMESTAMPTZ NOT NULL,
-    consumed_at TIMESTAMPTZ NULL,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
-CREATE INDEX IF NOT EXISTS idx_email_otp_email_created_at
-    ON email_otp_challenges(email_hash, created_at DESC);
-
 -- OAuth provider linkage
 CREATE TABLE IF NOT EXISTS oauth_identities (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

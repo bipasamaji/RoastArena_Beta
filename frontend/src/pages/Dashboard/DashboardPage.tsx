@@ -1,7 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router";
+import { Pencil, Check, X } from "lucide-react";
 import { Header } from "../../components/layout/Header";
-import { getMe, type UserProfile } from "../../services/api";
+import { getMe, updateAlias, type UserProfile } from "../../services/api";
 import { ROUTES } from "../../app/config";
 import { RA_COLORS, RA_FONTS, RA_DOT_BG, withAlpha } from "../../app/theme";
 
@@ -9,11 +10,18 @@ function initial(name: string) {
   return name.trim().charAt(0).toUpperCase() || "?";
 }
 
+const ALIAS_PATTERN = /^[A-Za-z0-9_ ]{3,20}$/;
+
 export default function DashboardPage() {
   const navigate = useNavigate();
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  const [editingAlias, setEditingAlias] = useState(false);
+  const [aliasDraft, setAliasDraft] = useState("");
+  const [aliasError, setAliasError] = useState("");
+  const [savingAlias, setSavingAlias] = useState(false);
 
   useEffect(() => {
     getMe()
@@ -21,6 +29,37 @@ export default function DashboardPage() {
       .catch((e) => setError((e as Error).message))
       .finally(() => setLoading(false));
   }, []);
+
+  function startEditingAlias() {
+    if (!profile) return;
+    setAliasDraft(profile.alias);
+    setAliasError("");
+    setEditingAlias(true);
+  }
+
+  function cancelEditingAlias() {
+    setEditingAlias(false);
+    setAliasError("");
+  }
+
+  async function saveAlias() {
+    const next = aliasDraft.trim();
+    if (!ALIAS_PATTERN.test(next)) {
+      setAliasError("3-20 characters: letters, numbers, spaces, underscores.");
+      return;
+    }
+    try {
+      setSavingAlias(true);
+      setAliasError("");
+      const updated = await updateAlias(next);
+      setProfile((p) => (p ? { ...p, alias: updated.alias } : p));
+      setEditingAlias(false);
+    } catch (e) {
+      setAliasError((e as Error).message || "Could not update name.");
+    } finally {
+      setSavingAlias(false);
+    }
+  }
 
   const shell = (content: ReactNode) => (
     <div style={{ minHeight: "100vh", background: RA_COLORS.bg, position: "relative", overflow: "hidden", color: RA_COLORS.cream, fontFamily: RA_FONTS.body }}>
@@ -77,10 +116,55 @@ export default function DashboardPage() {
             {initial(profile.alias)}
           </div>
           <div>
-            <div style={{ display: "flex", alignItems: "center", gap: 8, fontFamily: RA_FONTS.display, fontSize: 20 }}>
-              {profile.alias}
-              {profile.verified && <span style={{ color: RA_COLORS.purple, fontSize: 16 }} title="Verified">✔</span>}
-            </div>
+            {editingAlias ? (
+              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <input
+                    autoFocus
+                    value={aliasDraft}
+                    onChange={(e) => setAliasDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") saveAlias();
+                      if (e.key === "Escape") cancelEditingAlias();
+                    }}
+                    maxLength={20}
+                    style={{
+                      fontFamily: RA_FONTS.display, fontSize: 18, color: RA_COLORS.cream,
+                      background: RA_COLORS.bgDark, border: `2px solid ${RA_COLORS.lime}`, borderRadius: 8,
+                      padding: "4px 10px", outline: "none", width: 200,
+                    }}
+                  />
+                  <button
+                    onClick={saveAlias}
+                    disabled={savingAlias}
+                    aria-label="Save name"
+                    style={{ border: "none", background: RA_COLORS.lime, borderRadius: 8, width: 30, height: 30, display: "flex", alignItems: "center", justifyContent: "center", cursor: savingAlias ? "default" : "pointer", opacity: savingAlias ? 0.6 : 1 }}
+                  >
+                    <Check className="w-4 h-4" style={{ color: RA_COLORS.bg }} />
+                  </button>
+                  <button
+                    onClick={cancelEditingAlias}
+                    aria-label="Cancel"
+                    style={{ border: `2px solid ${withAlpha(RA_COLORS.cream, 0.4)}`, background: "transparent", borderRadius: 8, width: 30, height: 30, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer" }}
+                  >
+                    <X className="w-4 h-4" style={{ color: RA_COLORS.creamFaint }} />
+                  </button>
+                </div>
+                {aliasError && <p style={{ fontSize: 12, color: RA_COLORS.pink, margin: 0 }}>{aliasError}</p>}
+              </div>
+            ) : (
+              <div style={{ display: "flex", alignItems: "center", gap: 8, fontFamily: RA_FONTS.display, fontSize: 20 }}>
+                {profile.alias}
+                {profile.verified && <span style={{ color: RA_COLORS.purple, fontSize: 16 }} title="Verified">✔</span>}
+                <button
+                  onClick={startEditingAlias}
+                  aria-label="Edit name"
+                  style={{ border: "none", background: "transparent", cursor: "pointer", padding: 4, display: "flex", alignItems: "center" }}
+                >
+                  <Pencil className="w-3.5 h-3.5" style={{ color: RA_COLORS.creamFaint }} />
+                </button>
+              </div>
+            )}
             <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 8, flexWrap: "wrap" }}>
               <span style={{
                 padding: "5px 12px", borderRadius: 999, border: `2px solid ${RA_COLORS.lime}`, color: RA_COLORS.lime,

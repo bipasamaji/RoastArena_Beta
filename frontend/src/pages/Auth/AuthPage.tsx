@@ -1,17 +1,14 @@
-import { useEffect, useState } from "react";
 import { motion, AnimatePresence } from "motion/react";
-import { Mail, ArrowRight, X } from "lucide-react";
-import { getGoogleOAuthUrl, requestEmailOtp, verifyEmailOtp } from "../../services/api";
-import { persistAccessToken } from "../../store";
+import { ArrowRight, X } from "lucide-react";
+import { getGoogleOAuthUrl } from "../../services/api";
 import { RA_COLORS, RA_FONTS, withAlpha } from "../../app/theme";
 
 interface AuthPageProps {
   isOpen: boolean;
   onClose: () => void;
+  /** Where to land once Google sign-in completes, e.g. "/matchmaking". */
+  next?: string;
 }
-
-type AuthMode = "login" | "signup";
-type AuthStep = "options" | "email" | "otp";
 
 function GoogleIcon() {
   return (
@@ -24,118 +21,9 @@ function GoogleIcon() {
   );
 }
 
-const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-const fieldStyle = {
-  marginTop: 8,
-  width: "100%",
-  boxSizing: "border-box" as const,
-  borderRadius: 12,
-  border: `3px solid ${withAlpha(RA_COLORS.cream, 0.25)}`,
-  background: RA_COLORS.bgDark,
-  padding: "12px 16px",
-  color: RA_COLORS.cream,
-  fontFamily: RA_FONTS.body,
-  fontSize: 14,
-  outline: "none",
-};
-
-export default function AuthPage({ isOpen, onClose }: AuthPageProps) {
-  const [mode, setMode] = useState<AuthMode>("login");
-  const [step, setStep] = useState<AuthStep>("options");
-
-  const [email, setEmail] = useState("");
-  const [otp, setOtp] = useState("");
-
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
-  const [resendIn, setResendIn] = useState(0);
-
-  const isLogin = mode === "login";
-
-  useEffect(() => {
-    if (!isOpen) {
-      setStep("options");
-      setEmail("");
-      setOtp("");
-      setError("");
-      setLoading(false);
-      setResendIn(0);
-    }
-  }, [isOpen]);
-
-  useEffect(() => {
-    if (resendIn <= 0) return;
-    const timer = window.setTimeout(() => setResendIn((v) => v - 1), 1000);
-    return () => window.clearTimeout(timer);
-  }, [resendIn]);
-
-  function closeAndReset() {
-    setStep("options");
-    setEmail("");
-    setOtp("");
-    setError("");
-    setLoading(false);
-    setResendIn(0);
-    onClose();
-  }
-
-  async function sendOtp() {
-    const normalizedEmail = email.trim().toLowerCase();
-
-    if (!EMAIL_REGEX.test(normalizedEmail)) {
-      setError("Enter a valid email address.");
-      return;
-    }
-
-    try {
-      setLoading(true);
-      setError("");
-
-      await requestEmailOtp(normalizedEmail);
-
-      setEmail(normalizedEmail);
-
-      setStep("otp");
-      setOtp("");
-      setResendIn(30);
-    } catch (e) {
-      const message = e instanceof Error ? e.message : "Could not send OTP. Please try again.";
-      setError(message);
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function verifyOtp() {
-    if (!otp.trim() || otp.trim().length < 4) {
-      setError("Enter the OTP sent to your email.");
-      return;
-    }
-
-    try {
-      setLoading(true);
-      setError("");
-
-      const data = await verifyEmailOtp(email, otp.trim());
-      persistAccessToken(data.access_token);
-
-      closeAndReset();
-    } catch (e) {
-      const message = e instanceof Error ? e.message : "OTP verification failed.";
-      setError(message);
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function resendOtp() {
-    if (resendIn > 0 || loading) return;
-    await sendOtp();
-  }
-
+export default function AuthPage({ isOpen, onClose, next }: AuthPageProps) {
   function openOAuthGoogle() {
-    window.location.href = getGoogleOAuthUrl();
+    window.location.href = getGoogleOAuthUrl(next);
   }
 
   return (
@@ -146,7 +34,7 @@ export default function AuthPage({ isOpen, onClose }: AuthPageProps) {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            onClick={closeAndReset}
+            onClick={onClose}
             className="fixed inset-0 z-50"
             style={{ background: withAlpha(RA_COLORS.bgDark, 0.75), backdropFilter: "blur(4px)" }}
           />
@@ -167,7 +55,7 @@ export default function AuthPage({ isOpen, onClose }: AuthPageProps) {
               }}
             >
               <button
-                onClick={closeAndReset}
+                onClick={onClose}
                 className="absolute transition-colors"
                 style={{ top: 16, right: 18, color: RA_COLORS.creamFaint, background: "transparent", border: "none", cursor: "pointer" }}
                 aria-label="Close auth modal"
@@ -180,185 +68,34 @@ export default function AuthPage({ isOpen, onClose }: AuthPageProps) {
                   ROAST <span style={{ color: RA_COLORS.pink }}>ARENA</span>
                 </div>
                 <div style={{ fontFamily: RA_FONTS.mono, fontSize: 11, fontWeight: 700, color: RA_COLORS.creamFaint, letterSpacing: "1px", marginTop: 6 }}>
-                  {isLogin ? "WELCOME BACK." : "JOIN THE ARENA."}
+                  ENTER THE ARENA.
                 </div>
               </div>
 
-              <div style={{ display: "flex", border: `3px solid ${withAlpha(RA_COLORS.cream, 0.4)}`, borderRadius: 999, padding: 4, marginBottom: 20 }}>
-                <button
-                  onClick={() => { setMode("login"); setStep("options"); setError(""); }}
+              <div style={{ display: "flex", flexDirection: "column", gap: 12, marginBottom: 4 }}>
+                <motion.button
+                  whileHover={{ scale: 1.02 }}
+                  whileTap={{ scale: 0.98 }}
+                  onClick={openOAuthGoogle}
                   style={{
-                    flex: 1, padding: "9px 0", borderRadius: 999, border: "none", cursor: "pointer",
-                    fontFamily: RA_FONTS.display, fontSize: 12.5,
-                    background: isLogin ? RA_COLORS.lime : "transparent",
-                    color: isLogin ? RA_COLORS.bg : RA_COLORS.creamFaint,
+                    display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10,
+                    padding: "13px 18px", borderRadius: 12, border: `3px solid ${RA_COLORS.lime}`,
+                    background: RA_COLORS.bgDark, color: RA_COLORS.cream, fontFamily: RA_FONTS.body,
+                    fontWeight: 700, fontSize: 13.5, cursor: "pointer",
                   }}
                 >
-                  LOG IN
-                </button>
-                <button
-                  onClick={() => { setMode("signup"); setStep("options"); setError(""); }}
-                  style={{
-                    flex: 1, padding: "9px 0", borderRadius: 999, border: "none", cursor: "pointer",
-                    fontFamily: RA_FONTS.display, fontSize: 12.5,
-                    background: !isLogin ? RA_COLORS.lime : "transparent",
-                    color: !isLogin ? RA_COLORS.bg : RA_COLORS.creamFaint,
-                  }}
-                >
-                  SIGN UP
-                </button>
+                  <span style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                    <GoogleIcon /> CONTINUE WITH GOOGLE
+                  </span>
+                  <ArrowRight className="w-4 h-4" style={{ color: RA_COLORS.creamFaint }} />
+                </motion.button>
+
+                <p style={{ textAlign: "center", fontSize: 11.5, color: RA_COLORS.creamFainter, lineHeight: 1.5, margin: "6px 0 0" }}>
+                  New here? Signing in with Google creates your account automatically.
+                  <br />
+                  By continuing you agree to talk trash responsibly.
+                </p>
               </div>
-
-              {step === "options" && (
-                <div style={{ display: "flex", flexDirection: "column", gap: 12, marginBottom: 18 }}>
-                  <motion.button
-                    whileHover={{ scale: 1.02 }}
-                    whileTap={{ scale: 0.98 }}
-                    onClick={() => { setStep("email"); setError(""); }}
-                    style={{
-                      display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10,
-                      padding: "13px 18px", borderRadius: 12, border: `3px solid ${RA_COLORS.lime}`,
-                      background: "transparent", color: RA_COLORS.cream, fontFamily: RA_FONTS.body,
-                      fontWeight: 700, fontSize: 13.5, cursor: "pointer",
-                    }}
-                  >
-                    <span style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                      <Mail className="w-4 h-4" style={{ color: RA_COLORS.lime }} strokeWidth={2.5} />
-                      {isLogin ? "CONTINUE WITH " : "SIGN UP WITH "}
-                      <span style={{ color: RA_COLORS.lime }}>EMAIL</span>
-                    </span>
-                    <ArrowRight className="w-4 h-4" style={{ color: RA_COLORS.creamFaint }} />
-                  </motion.button>
-
-                  <motion.button
-                    whileHover={{ scale: 1.02 }}
-                    whileTap={{ scale: 0.98 }}
-                    onClick={openOAuthGoogle}
-                    style={{
-                      display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10,
-                      padding: "13px 18px", borderRadius: 12, border: `3px solid ${withAlpha(RA_COLORS.cream, 0.4)}`,
-                      background: RA_COLORS.bgDark, color: RA_COLORS.cream, fontFamily: RA_FONTS.body,
-                      fontWeight: 700, fontSize: 13.5, cursor: "pointer",
-                    }}
-                  >
-                    <span style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                      <GoogleIcon /> {isLogin ? "CONTINUE WITH GOOGLE" : "SIGN UP WITH GOOGLE"}
-                    </span>
-                    <ArrowRight className="w-4 h-4" style={{ color: RA_COLORS.creamFaint }} />
-                  </motion.button>
-
-                  <p style={{ textAlign: "center", fontSize: 11.5, color: RA_COLORS.creamFainter, lineHeight: 1.5, margin: "6px 0 0" }}>
-                    By continuing you agree to talk trash responsibly.
-                  </p>
-                </div>
-              )}
-
-              {step === "email" && (
-                <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-                  <label style={{ display: "block" }}>
-                    <span style={{ fontSize: 11, color: RA_COLORS.creamFaint, letterSpacing: "0.1em", textTransform: "uppercase", fontWeight: 700 }}>
-                      Email Address
-                    </span>
-                    <input
-                      type="email"
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="you@example.com"
-                      style={fieldStyle}
-                      onFocus={(e) => (e.target.style.borderColor = RA_COLORS.lime)}
-                      onBlur={(e) => (e.target.style.borderColor = withAlpha(RA_COLORS.cream, 0.25))}
-                    />
-                  </label>
-
-                  {error && <p style={{ fontSize: 13, color: RA_COLORS.pink, margin: 0 }}>{error}</p>}
-
-                  <div style={{ display: "flex", gap: 12 }}>
-                    <button
-                      onClick={() => { setStep("options"); setError(""); }}
-                      style={{
-                        flex: 1, borderRadius: 12, border: `3px solid ${withAlpha(RA_COLORS.cream, 0.3)}`, background: "transparent",
-                        padding: "12px 0", fontSize: 13, fontWeight: 700, color: RA_COLORS.creamDim, cursor: "pointer",
-                      }}
-                    >
-                      Back
-                    </button>
-                    <button
-                      onClick={sendOtp}
-                      disabled={loading}
-                      style={{
-                        flex: 1, borderRadius: 12, border: `3px solid ${RA_COLORS.lime}`, background: RA_COLORS.lime,
-                        padding: "12px 0", fontSize: 13, fontFamily: RA_FONTS.display, color: RA_COLORS.bg,
-                        cursor: loading ? "default" : "pointer", opacity: loading ? 0.6 : 1,
-                      }}
-                    >
-                      {loading ? "SENDING…" : "SEND OTP"}
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {step === "otp" && (
-                <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-                  <p style={{ fontSize: 13, color: RA_COLORS.creamDim, margin: 0 }}>
-                    Enter the OTP sent to <span style={{ color: RA_COLORS.cream, fontWeight: 700 }}>{email}</span>
-                  </p>
-
-                  <label style={{ display: "block" }}>
-                    <span style={{ fontSize: 11, color: RA_COLORS.creamFaint, letterSpacing: "0.1em", textTransform: "uppercase", fontWeight: 700 }}>
-                      OTP Code
-                    </span>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      maxLength={6}
-                      value={otp}
-                      onChange={(e) => setOtp(e.target.value.replace(/\D/g, ""))}
-                      placeholder="Enter 6-digit code"
-                      style={fieldStyle}
-                      onFocus={(e) => (e.target.style.borderColor = RA_COLORS.lime)}
-                      onBlur={(e) => (e.target.style.borderColor = withAlpha(RA_COLORS.cream, 0.25))}
-                    />
-                  </label>
-
-                  {error && <p style={{ fontSize: 13, color: RA_COLORS.pink, margin: 0 }}>{error}</p>}
-
-                  <div style={{ display: "flex", gap: 12 }}>
-                    <button
-                      onClick={() => { setStep("email"); setOtp(""); setError(""); }}
-                      style={{
-                        flex: 1, borderRadius: 12, border: `3px solid ${withAlpha(RA_COLORS.cream, 0.3)}`, background: "transparent",
-                        padding: "12px 0", fontSize: 13, fontWeight: 700, color: RA_COLORS.creamDim, cursor: "pointer",
-                      }}
-                    >
-                      Change Email
-                    </button>
-                    <button
-                      onClick={verifyOtp}
-                      disabled={loading}
-                      style={{
-                        flex: 1, borderRadius: 12, border: `3px solid ${RA_COLORS.lime}`, background: RA_COLORS.lime,
-                        padding: "12px 0", fontSize: 13, fontFamily: RA_FONTS.display, color: RA_COLORS.bg,
-                        cursor: loading ? "default" : "pointer", opacity: loading ? 0.6 : 1,
-                      }}
-                    >
-                      {loading ? "VERIFYING…" : "VERIFY OTP"}
-                    </button>
-                  </div>
-
-                  <button
-                    onClick={resendOtp}
-                    disabled={loading || resendIn > 0}
-                    style={{
-                      width: "100%", fontSize: 11, letterSpacing: "0.1em", textTransform: "uppercase",
-                      color: RA_COLORS.creamFaint, background: "transparent", border: "none",
-                      cursor: loading || resendIn > 0 ? "default" : "pointer",
-                      opacity: loading || resendIn > 0 ? 0.4 : 1, padding: "4px 0",
-                    }}
-                  >
-                    {resendIn > 0 ? `Resend OTP in ${resendIn}s` : "Resend OTP"}
-                  </button>
-                </div>
-              )}
             </div>
           </motion.div>
         </>

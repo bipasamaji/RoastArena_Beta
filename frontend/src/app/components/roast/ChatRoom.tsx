@@ -81,7 +81,7 @@ const QUICK_ROASTS = [
 // Matches the backend's Hub.BattleDuration (backend/internal/realtime/hub.go)
 // — this is just the starting value for the local countdown; the first
 // battle_tick from the server corrects it if they ever drift apart.
-const BATTLE_DURATION = 60; // seconds
+const BATTLE_DURATION = 180; // seconds
 
 function getMyUserId(): string {
   try {
@@ -138,6 +138,14 @@ function getCharacterEmoji(name: string): string {
     "Wolverine": "🐾",
     "Pikachu": "⚡",
     "Dwight Schrute": "🌱",
+    "Narendra Modi": "🇮🇳",
+    "Salman Khan": "💪",
+    "Ravi Kishan": "🥸",
+    "Shah Rukh Khan": "🫰",
+    "Virat Kohli": "🏏",
+    "Amitabh Bachchan": "🎙️",
+    "Rakhi Sawant": "🎭",
+    "CID Inspector Daya": "🚪",
   };
   return map[name] || "🔥";
 }
@@ -667,6 +675,7 @@ export function ChatRoom({ battleId, isSpectator = false, onBattleEnd }: ChatRoo
 
   const timerPercent = (remainingTime / BATTLE_DURATION) * 100;
   const timerColor = remainingTime > 30 ? RA_COLORS.lime : remainingTime > 12 ? "oklch(0.75 0.18 80)" : RA_COLORS.pink;
+  const timerLabel = `${Math.floor(remainingTime / 60)}:${String(remainingTime % 60).padStart(2, "0")}`;
 
   return (
     <div className="flex flex-col h-screen w-screen" style={{ background: RA_COLORS.bg, fontFamily: RA_FONTS.body, position: "relative" }}>
@@ -721,7 +730,7 @@ export function ChatRoom({ battleId, isSpectator = false, onBattleEnd }: ChatRoo
           <div style={{ flex: 1, height: 10, borderRadius: 999, border: `2px solid ${withAlpha(RA_COLORS.cream, 0.4)}`, background: RA_COLORS.bgCard, overflow: "hidden" }}>
             <div className="transition-all duration-1000" style={{ width: `${timerPercent}%`, height: "100%", background: `linear-gradient(90deg, ${RA_COLORS.pink}, ${timerColor})` }} />
           </div>
-          <div style={{ fontFamily: RA_FONTS.display, fontSize: 18, minWidth: 44, color: RA_COLORS.cream }}>{remainingTime}S</div>
+          <div style={{ fontFamily: RA_FONTS.display, fontSize: 18, minWidth: 54, color: RA_COLORS.cream }}>{timerLabel}</div>
         </div>
       </div>
 

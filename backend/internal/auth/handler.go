@@ -2,10 +2,8 @@ package auth
 
 import (
 	"encoding/json"
-	"io"
 	"net"
 	"net/http"
-	"net/mail"
 	"net/url"
 	"strings"
 	"time"
@@ -31,8 +29,6 @@ func NewHandler(svc *Service, google *GoogleOAuth, oauthRedirectBase string, cor
 
 func (h *Handler) Register(mux *http.ServeMux) {
 	cors := h.corsMiddleware
-	mux.HandleFunc("/auth/email/request-otp", cors(h.requestOTP))
-	mux.HandleFunc("/auth/email/verify-otp", cors(h.verifyOTP))
 	mux.HandleFunc("/auth/oauth/google/start", cors(h.googleStart))
 	mux.HandleFunc("/auth/oauth/google/callback", h.googleCallback)
 	mux.HandleFunc("/auth/refresh", cors(h.refresh))
@@ -61,10 +57,6 @@ func (h *Handler) corsMiddleware(next http.HandlerFunc) http.HandlerFunc {
 		}
 		next(w, r)
 	}
-}
-
-type requestOTPInput struct {
-	Email string `json:"email"`
 }
 
 func clientIP(r *http.Request) string {
@@ -120,74 +112,6 @@ func isTrustedProxyIP(ip string) bool {
 		return false
 	}
 	return parsed.IsLoopback() || parsed.IsPrivate()
-}
-
-func (h *Handler) requestOTP(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-	defer r.Body.Close()
-
-	var in requestOTPInput
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-
-	if err := dec.Decode(&in); err != nil {
-		http.Error(w, "bad payload", http.StatusBadRequest)
-		return
-	}
-	if err := dec.Decode(&struct{}{}); err != io.EOF {
-		http.Error(w, "bad payload", http.StatusBadRequest)
-		return
-	}
-
-	email := strings.ToLower(strings.TrimSpace(in.Email))
-	if email == "" {
-		http.Error(w, "email is required", http.StatusBadRequest)
-		return
-	}
-	if _, err := mail.ParseAddress(email); err != nil {
-		http.Error(w, "invalid email", http.StatusBadRequest)
-		return
-	}
-
-	_ = h.svc.RequestEmailOTP(r.Context(), email, clientIP(r))
-	w.WriteHeader(http.StatusAccepted)
-	_, _ = w.Write([]byte("{\"status\":\"ok\"}"))
-}
-
-type verifyOTPInput struct {
-	Email string `json:"email"`
-	OTP   string `json:"otp"`
-}
-
-func (h *Handler) verifyOTP(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	var in verifyOTPInput
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		http.Error(w, "bad payload", http.StatusBadRequest)
-		return
-	}
-	access, refresh, err := h.svc.VerifyEmailOTP(r.Context(), in.Email, in.OTP, r.UserAgent(), clientIP(r))
-	if err != nil {
-		http.Error(w, "invalid otp", http.StatusUnauthorized)
-		return
-	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     "refresh_token",
-		Value:    refresh,
-		Path:     "/",
-		HttpOnly: true,
-		Secure:   false, // set true in production (HTTPS only)
-		SameSite: http.SameSiteLaxMode,
-	})
-	_ = json.NewEncoder(w).Encode(map[string]string{"access_token": access})
 }
 
 func (h *Handler) refresh(w http.ResponseWriter, r *http.Request) {

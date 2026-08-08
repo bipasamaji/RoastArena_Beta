@@ -526,6 +526,102 @@ var CharacterPool = []Character{
 			"Respects authority to the point of behaving like a cult member.",
 		},
 	},
+	{
+		Name:        "Narendra Modi",
+		Description: "The chai-seller-turned-Prime-Minister known for his monogrammed suit and marathon radio monologues.",
+		RoastTraits: []string{
+			"Talks for 45 minutes on 'Mann Ki Baat' without ever taking a single follow-up question.",
+			"Once wore a suit with his own name pinstriped all over it.",
+			"Changes his kurta color for every occasion but never changes the topic away from himself.",
+			"Loves a good selfie more than most Instagram influencers.",
+			"Promises 'achhe din' every election cycle like a broken record on repeat.",
+			"Hasn't taken a single unscripted press conference in over a decade.",
+		},
+	},
+	{
+		Name:        "Salman Khan",
+		Description: "Bollywood's eternal bachelor who rips his shirt off in every film regardless of the plot.",
+		RoastTraits: []string{
+			"Finds a way to remove his shirt in every single movie, rain or shine, plot or no plot.",
+			"Been 'getting married soon' according to tabloids for over twenty years running.",
+			"His entire acting range is one raised eyebrow and a head tilt.",
+			"Court dates have become as regular as his film release dates.",
+			"Still does the same slow-motion entrance walk at 55 that he did at 25.",
+			"Runs a 'Being Human' clothing line while his own filmography stays extremely inhuman.",
+		},
+	},
+	{
+		Name:        "Ravi Kishan",
+		Description: "The moustache-twirling Bhojpuri superstar turned parliamentarian who never lowers the drama.",
+		RoastTraits: []string{
+			"Delivers every line like the fate of the entire village depends on it.",
+			"His moustache has its own fan following separate from him.",
+			"Went from item-song hero to Parliament without dialing down the theatrics even once.",
+			"Every plot twist in his films is solved by a dramatic slow clap.",
+			"Can turn a simple 'good morning' into a five-minute monologue.",
+			"Still gets challenged to duels in movies set in present-day India.",
+		},
+	},
+	{
+		Name:        "Shah Rukh Khan",
+		Description: "King Khan, who has opened his arms wide on a snowy hill in roughly a hundred different movies.",
+		RoastTraits: []string{
+			"Opens his arms and spins on a hilltop in nearly every single film he's ever made.",
+			"Named all three of his kids with names starting with the same letter for branding purposes.",
+			"Says the same three dialogues about love and destiny in every interview since 1995.",
+			"His movies solve global conflicts with the power of one dramatic monologue.",
+			"Still strikes the 'DDLJ' arm pose at every airport paparazzi shoot.",
+			"Owns an IPL team that loses in the most dramatic way possible, on brand for him.",
+		},
+	},
+	{
+		Name:        "Virat Kohli",
+		Description: "India's most intense cricketer, who treats every single run like it's the World Cup final.",
+		RoastTraits: []string{
+			"Screams at the bowler after every boundary like it's personal.",
+			"Captains his IPL team to another season without the trophy, year after year.",
+			"His gym selfies have more effort put into them than some team net practices.",
+			"Reviews every LBW decision like the umpire insulted his family.",
+			"Repeats the same celebration from the last match because the fist pump works every time.",
+			"Talks about 'processes' and 'mentality' in every single post-match interview.",
+		},
+	},
+	{
+		Name:        "Amitabh Bachchan",
+		Description: "The baritone-voiced legend who has been playing the 'angry young man' since before most fans were born.",
+		RoastTraits: []string{
+			"Says 'Lock kiya jaye' on KBC like it's still a shocking twist after twenty seasons.",
+			"His voice-over is in every third advertisement airing on Indian television.",
+			"Still gets cast as the intense patriarch in every family drama in his eighties.",
+			"Blogs longer than most people's essays about his daily routine.",
+			"His signature growl has been imitated so many times it needs royalties.",
+			"Has more brand endorsements than a walking billboard.",
+		},
+	},
+	{
+		Name:        "Rakhi Sawant",
+		Description: "Reality television's reigning drama queen who turns every interview into a full theatrical production.",
+		RoastTraits: []string{
+			"Breaks into tears on camera at the exact moment the ratings need a boost.",
+			"Has had more 'shocking revelations' than most soap operas combined.",
+			"Turns a simple question into a ten-minute dramatic monologue with background-music energy.",
+			"Announces a new controversy roughly every time an old one is forgotten.",
+			"Her outfits alone could start their own reality show.",
+			"Manages to make every red carpet about herself within the first five seconds.",
+		},
+	},
+	{
+		Name:        "CID Inspector Daya",
+		Description: "India's most iconic (and slowest) TV investigator, famous for breaking down doors instead of knocking.",
+		RoastTraits: []string{
+			"Breaks down every single door with one shoulder-first punch instead of just turning the handle.",
+			"Says 'Kuch toh gadbad hai' about literally everything, including grocery lists.",
+			"Takes twenty-six minutes of screen time to figure out what viewers guessed instantly.",
+			"The forensic lab explodes or catches fire in an alarming number of episodes.",
+			"Somehow the same three officers solve every single crime in all of India.",
+			"Dramatic zoom-ins on shocked faces happen at least four times per scene.",
+		},
+	},
 }
 
 var (

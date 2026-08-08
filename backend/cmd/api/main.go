@@ -45,22 +45,11 @@ func main() {
 		cfg.JWTAudience,
 		cfg.JWTKeyID,
 	)
-	mailer := auth.NewSMTPMailer(
-		cfg.SMTPHost,
-		cfg.SMTPPort,
-		cfg.SMTPUsername,
-		cfg.SMTPPassword,
-		cfg.SMTPFrom,
-	)
-
 	svc := auth.NewService(
 		repo,
-		mailer,
 		jwtIssuer,
-		cfg.OTPTTL,
 		cfg.AccessTokenTTL,
 		cfg.RefreshTokenTTL,
-		cfg.OTPPepper,
 	)
 
 	googleOAuth := auth.NewGoogleOAuth(

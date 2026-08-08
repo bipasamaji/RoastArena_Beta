@@ -10,12 +10,13 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 )
 
 var ErrUserNotFound = errors.New("user not found")
-var ErrOTPAlreadyConsumed = errors.New("otp already consumed")
+var ErrAliasTaken = errors.New("alias already taken")
 
 var aliasAdjectives = []string{"Savage", "Ghost", "Toxic", "Silent", "Hyper", "Frosty"}
 var aliasNouns = []string{"Mind", "Flame", "Wizard", "Assassin", "Burner", "Royal"}
@@ -139,63 +140,10 @@ func (r *UserRepository) GetLeaderboard(ctx context.Context, limit int) ([]*User
 
 
 
-type OTPChallenge struct {
-	ID         string
-	EmailHash  string
-	OTPHash    string
-	Purpose    string
-	Attempts   int
-	ExpiresAt  time.Time
-	ConsumedAt *time.Time
-	CreatedAt  time.Time
-}
-
-func (r *UserRepository) CreateOTPChallenge(
-	ctx context.Context,
-	emailHash, otpHash string,
-	expiresAt time.Time,
-) error {
-	const q = "INSERT INTO email_otp_challenges (email_hash, otp_hash, purpose, expires_at) VALUES ($1, $2, 'login', $3)"
-	_, err := r.pool.Exec(ctx, q, emailHash, otpHash, expiresAt)
-	return err
-}
-
-func (r *UserRepository) GetLatestActiveOTPChallenge(ctx context.Context, emailHash string) (*OTPChallenge, error) {
-	const q = "SELECT id, email_hash, otp_hash, purpose, attempts, expires_at, consumed_at, created_at FROM email_otp_challenges WHERE email_hash = $1 AND consumed_at IS NULL AND expires_at > NOW() ORDER BY created_at DESC LIMIT 1"
-
-	var c OTPChallenge
-	err := r.pool.QueryRow(ctx, q, emailHash).Scan(
-		&c.ID, &c.EmailHash, &c.OTPHash, &c.Purpose, &c.Attempts, &c.ExpiresAt, &c.ConsumedAt, &c.CreatedAt,
-	)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, ErrUserNotFound
-		}
-		return nil, err
-	}
-	return &c, nil
-}
-
-func (r *UserRepository) IncrementOTPAttempts(ctx context.Context, id string) error {
-	_, err := r.pool.Exec(ctx, "UPDATE email_otp_challenges SET attempts = attempts + 1 WHERE id = $1", id)
-	return err
-}
-
-func (r *UserRepository) ConsumeOTPChallenge(ctx context.Context, id string) error {
-	tag, err := r.pool.Exec(
-		ctx,
-		"UPDATE email_otp_challenges SET consumed_at = NOW() WHERE id = $1 AND consumed_at IS NULL",
-		id,
-	)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrOTPAlreadyConsumed
-	}
-	return nil
-}
-
+// GetOrCreateUserByEmail looks up a user by email, creating one with a fresh
+// generated alias on first sign-in. Alias collisions (rare, since the alias
+// pool is small) are retried with a freshly generated alias rather than
+// failing the sign-in outright.
 func (r *UserRepository) GetOrCreateUserByEmail(ctx context.Context, emailHash string) (*User, error) {
 	const q = `
 INSERT INTO users (email_hash, alias, verified)
@@ -203,16 +151,56 @@ VALUES ($1, $2, TRUE)
 ON CONFLICT (email_hash) DO UPDATE SET email_hash = EXCLUDED.email_hash
 RETURNING id, email_hash, alias, verified, created_at
 `
-	var u User
-	alias := GenerateAlias()
+	const maxAttempts = 5
+	var lastErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		var u User
+		alias := GenerateAlias()
 
-	err := r.pool.QueryRow(ctx, q, emailHash, alias).Scan(
+		err := r.pool.QueryRow(ctx, q, emailHash, alias).Scan(
+			&u.ID, &u.EmailHash, &u.Alias, &u.Verified, &u.CreatedAt,
+		)
+		if err == nil {
+			return &u, nil
+		}
+		if isUniqueViolation(err) {
+			lastErr = err
+			continue
+		}
+		return nil, err
+	}
+	return nil, lastErr
+}
+
+// UpdateAlias renames a user's display name, enforcing the same uniqueness
+// constraint as the DB, and evicts the stale cached alias (see
+// GetAliasesCached) so battles/chat immediately see the new name.
+// Returns ErrAliasTaken if another account already holds that alias.
+func (r *UserRepository) UpdateAlias(ctx context.Context, rdb *redis.Client, userID, alias string) (*User, error) {
+	const q = `UPDATE users SET alias = $1 WHERE id = $2 RETURNING id, email_hash, alias, verified, created_at`
+
+	var u User
+	err := r.pool.QueryRow(ctx, q, alias, userID).Scan(
 		&u.ID, &u.EmailHash, &u.Alias, &u.Verified, &u.CreatedAt,
 	)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrUserNotFound
+		}
+		if isUniqueViolation(err) {
+			return nil, ErrAliasTaken
+		}
 		return nil, err
 	}
+	if rdb != nil {
+		rdb.Del(ctx, aliasCacheKey(userID))
+	}
 	return &u, nil
+}
+
+func isUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
 
 func (r *UserRepository) UpsertOAuthIdentity(
@@ -324,9 +312,8 @@ func (r *UserRepository) GetElos(ctx context.Context, id1, id2 string) (elo1, el
 }
 
 // aliasCacheTTL is how long a resolved alias is cached in Redis before a
-// fresh Postgres lookup is allowed. There's no alias-editing endpoint today,
-// so aliases are effectively immutable — this just bounds staleness for
-// whenever that changes.
+// fresh Postgres lookup is allowed. UpdateAlias proactively evicts this key
+// on rename, so the TTL just bounds staleness if that eviction is ever missed.
 const aliasCacheTTL = 1 * time.Hour
 
 func aliasCacheKey(id string) string { return "user:alias:" + id }

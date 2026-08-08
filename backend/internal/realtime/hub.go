@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	BattleDuration     = 1 * time.Minute
+	BattleDuration     = 3 * time.Minute
 	BattleTickInterval = 30 * time.Second
 	ReconnectWindow    = 1 * time.Minute
 )
@@ -37,7 +37,7 @@ type Hub struct {
 	// Active matches map
 	matches map[string]*Match
 
-	// Active battle timers (5-min hard limit)
+	// Active battle timers (BattleDuration hard limit)
 	battleTimers map[string]*time.Timer
 	// Per-battle ticker goroutine cancel functions
 	battleTickCancels map[string]context.CancelFunc
@@ -683,7 +683,7 @@ func (h *Hub) Run() {
 					safeWrite(p2.send, msgBytes2)
 				}
 
-				// Start the hard 5-minute battle timer
+				// Start the hard battle timer (BattleDuration)
 				battleID := payload.BattleID
 				h.mu.Lock()
 				h.battleTimers[battleID] = time.AfterFunc(BattleDuration, func() {
