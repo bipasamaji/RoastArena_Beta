@@ -40,6 +40,7 @@ export default function BattlePage() {
         typeof msg.elo_delta !== "number"
       ) return;
       setResult({
+        byForfeit: msg.by_forfeit === true,
         winnerId: msg.winner_id,
         loserId: msg.loser_id,
         winnerEloBefore: msg.winner_elo_before,
@@ -69,7 +70,9 @@ export default function BattlePage() {
   }
 
   return (
-    <div className="relative w-full h-screen">
+    // ChatRoom sizes itself to 100dvh; an h-screen (100vh) wrapper here would
+    // clip it back to the taller, URL-bar-hidden height on mobile.
+    <div className="relative w-full" style={{ height: "100dvh" }}>
       <ChatRoom
         battleId={battleId}
         isSpectator={isSpectator}

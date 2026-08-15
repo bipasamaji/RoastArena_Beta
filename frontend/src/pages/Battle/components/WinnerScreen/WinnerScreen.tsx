@@ -31,8 +31,8 @@ function initial(name: string) {
 }
 
 export function WinnerScreen({ endContext, result, battleId, onRematch, onViewLeaderboard, onGoHome }: WinnerScreenProps) {
-  const { reason, myId, myAlias, opponentAlias, isSpectator, fighter1Id } = endContext;
-  const { winnerId, loserId, winnerEloBefore, winnerEloAfter, loserEloBefore, loserEloAfter, eloDelta } = result ?? {};
+  const { reason, forfeitedBy, myId, myAlias, opponentAlias, isSpectator, fighter1Id } = endContext;
+  const { byForfeit, winnerId, loserId, winnerEloBefore, winnerEloAfter, loserEloBefore, loserEloAfter, eloDelta } = result ?? {};
 
   const haveVerdict = Boolean(result);
   const winnerIsFighter1 = winnerId === fighter1Id;
@@ -42,12 +42,24 @@ export function WinnerScreen({ endContext, result, battleId, onRematch, onViewLe
   const winnerAlias = isSpectator ? (winnerIsFighter1 ? myAlias : opponentAlias) : (iAmWinner ? myAlias : opponentAlias);
   const loserAlias = isSpectator ? (winnerIsFighter1 ? opponentAlias : myAlias) : (iAmWinner ? opponentAlias : myAlias);
 
-  const subline = iAmLoser
-    ? "You got cooked. The AI Judge has spoken — no refunds, no rematches on ego."
-    : "Judged fair and square by the AI. No refunds, no rematches on ego.";
+  // The end event carries the forfeit before the verdict lands, so the copy is
+  // already right during the "judge deliberating" window.
+  const forfeit = byForfeit || Boolean(forfeitedBy);
+  const iForfeited = !isSpectator && forfeitedBy === myId;
 
-  const reasonLine =
-    reason === "battle_timeout"
+  const subline = forfeit
+    ? iForfeited
+      ? "You walked out mid-battle. Abandoning the arena is an automatic loss."
+      : iAmWinner
+        ? "Your opponent bailed mid-battle. Abandoning the arena hands you the win."
+        : `@${loserAlias} bailed mid-battle. Abandoning the arena is an automatic loss.`
+    : iAmLoser
+      ? "You got cooked. The AI Judge has spoken — no refunds, no rematches on ego."
+      : "Judged fair and square by the AI. No refunds, no rematches on ego.";
+
+  const reasonLine = forfeit
+    ? "Battle abandoned — forfeit, no judging."
+    : reason === "battle_timeout"
       ? "Time ran out — the AI Judge scored the full transcript."
       : "The battle ended — the AI Judge scored what was said.";
 
@@ -68,7 +80,7 @@ export function WinnerScreen({ endContext, result, battleId, onRematch, onViewLe
           />
         ))}
 
-      <header style={{ position: "relative", zIndex: 3, display: "flex", alignItems: "center", justifyContent: "space-between", padding: "20px 40px", maxWidth: 1200, margin: "0 auto", flexWrap: "wrap" }}>
+      <header style={{ position: "relative", zIndex: 3, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, padding: "16px clamp(14px, 4vw, 40px)", maxWidth: 1200, margin: "0 auto", flexWrap: "wrap" }}>
         <Link to={ROUTES.HOME} style={{ fontFamily: RA_FONTS.display, fontSize: 19, color: RA_COLORS.cream, textDecoration: "none" }}>
           ROAST<span style={{ color: RA_COLORS.pink }}>ARENA</span>
         </Link>
@@ -77,13 +89,17 @@ export function WinnerScreen({ endContext, result, battleId, onRematch, onViewLe
         </span>
       </header>
 
-      <main style={{ position: "relative", zIndex: 2, maxWidth: 620, margin: "0 auto", padding: "20px 28px 80px", textAlign: "center" }}>
+      <main style={{ position: "relative", zIndex: 2, maxWidth: 620, margin: "0 auto", padding: "20px clamp(16px, 5vw, 28px) 64px", textAlign: "center" }}>
         {!haveVerdict ? (
           <>
-            <div style={{ fontSize: 56, marginBottom: 8, display: "inline-block", animation: "ra-crown-bounce 2.2s ease-in-out infinite" }}>⚖️</div>
-            <div style={{ fontFamily: RA_FONTS.display, fontSize: "clamp(26px,4vw,36px)", marginBottom: 12 }}>THE JUDGE IS DELIBERATING</div>
+            <div style={{ fontSize: 56, marginBottom: 8, display: "inline-block", animation: "ra-crown-bounce 2.2s ease-in-out infinite" }}>{forfeit ? "🏳️" : "⚖️"}</div>
+            <div style={{ fontFamily: RA_FONTS.display, fontSize: "clamp(26px,4vw,36px)", marginBottom: 12 }}>
+              {forfeit ? (iForfeited ? "YOU FORFEITED" : "OPPONENT FORFEITED") : "THE JUDGE IS DELIBERATING"}
+            </div>
             <p style={{ color: RA_COLORS.creamDim, fontSize: 15, marginBottom: 34 }}>
-              Scoring the transcript now — this updates automatically the moment the verdict lands, no need to refresh.
+              {forfeit
+                ? "Settling the ELO now — this updates automatically the moment it lands, no need to refresh."
+                : "Scoring the transcript now — this updates automatically the moment the verdict lands, no need to refresh."}
             </p>
           </>
         ) : (

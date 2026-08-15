@@ -39,14 +39,35 @@ func (a *Archiver) Run() {
 	fmt.Println("[Archiver] listening for ended battles ...")
 
 	for msg := range pubsub.Channel() {
-		battleID := msg.Payload
-		a.processBattle(ctx, battleID)
+		battleID, forfeitedBy := parseBattleEnded(msg.Payload)
+		if battleID == "" {
+			continue
+		}
+		a.processBattle(ctx, battleID, forfeitedBy)
 	}
+}
+
+// parseBattleEnded reads an events:battle_ended payload. The hub publishes JSON
+// so a forfeit can travel with the event; a bare battle ID is still accepted so
+// events already in flight across a deploy aren't dropped.
+func parseBattleEnded(payload string) (battleID, forfeitedBy string) {
+	var ev struct {
+		BattleID    string `json:"battle_id"`
+		ForfeitedBy string `json:"forfeited_by"`
+	}
+	if err := json.Unmarshal([]byte(payload), &ev); err == nil && ev.BattleID != "" {
+		return ev.BattleID, ev.ForfeitedBy
+	}
+	return payload, ""
 }
 
 // processBattle runs the full post-battle pipeline for one battle.
 // Order: Judge → Announce winner → Write to DB → Cleanup Redis
-func (a *Archiver) processBattle(ctx context.Context, battleID string) {
+//
+// forfeitedBy, when it names one of the two fighters, short-circuits the judge:
+// abandoning a live battle is an automatic loss regardless of what was said
+// before walking out.
+func (a *Archiver) processBattle(ctx context.Context, battleID string, forfeitedBy string) {
 	infoKey := "battle:" + battleID + ":info"
 	msgsKey := "battle:" + battleID + ":msgs"
 
@@ -89,12 +110,29 @@ func (a *Archiver) processBattle(ctx context.Context, battleID string) {
 		}
 	}
 
-	// ── 3. Judge decides the winner ────────────────────────────────────────────
-	winnerID, err := a.judge.Decide(ctx, fighter1, fighter2, roles, messages)
-	if err != nil {
-		fmt.Printf("[Archiver] judge error for battle %s: %v\n", battleID, err)
-		return
+	// ── 3. Decide the winner — forfeit first, judge otherwise ─────────────────
+	// A fighter who walks out loses on the spot. Running the judge here would
+	// score them on the roasts they landed before quitting and could hand the
+	// abandoner the win, so the judge is skipped entirely.
+	byForfeit := forfeitedBy != "" && (forfeitedBy == fighter1 || forfeitedBy == fighter2)
+
+	var winnerID string
+	if byForfeit {
+		winnerID = fighter1
+		if forfeitedBy == fighter1 {
+			winnerID = fighter2
+		}
+		fmt.Printf("[Archiver] battle %s forfeited by %s — win awarded to %s, judge skipped\n",
+			battleID, forfeitedBy, winnerID)
+	} else {
+		var err error
+		winnerID, err = a.judge.Decide(ctx, fighter1, fighter2, roles, messages)
+		if err != nil {
+			fmt.Printf("[Archiver] judge error for battle %s: %v\n", battleID, err)
+			return
+		}
 	}
+
 	loserID := fighter2
 	if winnerID == fighter2 {
 		loserID = fighter1
@@ -128,6 +166,7 @@ func (a *Archiver) processBattle(ctx context.Context, battleID string) {
 		"loser_elo_before":  loserEloBefore,
 		"loser_elo_after":   loserEloAfter,
 		"elo_delta":         eloDelta,
+		"by_forfeit":        byForfeit,
 	})
 	a.rdb.Publish(ctx, "events:battle_result", resultPayload)
 
@@ -142,6 +181,10 @@ func (a *Archiver) processBattle(ctx context.Context, battleID string) {
 	// are wrapped in a single transaction. A crash between any of them would
 	// previously leave inconsistent ELO/stat state with no way to reconcile.
 	p1EloB, p2EloB := elo1, elo2
+	status := "completed"
+	if byForfeit {
+		status = "abandoned"
+	}
 	tx, err := a.db.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		fmt.Printf("[Archiver] failed to begin tx for battle %s: %v\n", battleID, err)
@@ -151,9 +194,9 @@ func (a *Archiver) processBattle(ctx context.Context, battleID string) {
 
 	_, err = tx.Exec(ctx, `
 		INSERT INTO battles (id, player1_id, player2_id, winner_id, p1_elo_before, p2_elo_before, elo_delta, started_at, ended_at, status, roles)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'completed', $10)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 		ON CONFLICT (id) DO NOTHING
-	`, battleID, fighter1, fighter2, winnerID, p1EloB, p2EloB, eloDelta, startedAt, endedAt, rolesVal)
+	`, battleID, fighter1, fighter2, winnerID, p1EloB, p2EloB, eloDelta, startedAt, endedAt, status, rolesVal)
 	if err != nil {
 		fmt.Printf("[Archiver] failed to insert battle %s: %v\n", battleID, err)
 		return

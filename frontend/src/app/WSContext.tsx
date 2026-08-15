@@ -62,7 +62,12 @@ export interface WSMessage {
   fighter2?: string;
   fighter1Alias?: string;
   fighter2Alias?: string;
+  // battle_ended / battle_timeout — userID of a fighter who abandoned the
+  // battle. They lose it outright; the AI judge is skipped. Empty/absent when
+  // the battle simply ran out of clock.
+  forfeited_by?: string;
   // battle_result — published once the archiver's AI judge has decided a winner
+  by_forfeit?: boolean;
   winner_id?: string;
   loser_id?: string;
   winner_elo_before?: number;

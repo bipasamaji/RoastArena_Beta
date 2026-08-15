@@ -1,12 +1,14 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useNavigate } from "react-router";
-import { ThumbsUp, ThumbsDown, Smile, WifiOff, ClipboardCheck, ArrowLeft } from "lucide-react";
+import { ThumbsUp, ThumbsDown, Smile, WifiOff, ClipboardCheck, ArrowLeft, X } from "lucide-react";
 import { useWS, type WSMessage } from "../../../app/WSContext";
 import { getStoredAccessToken } from "../../../store";
 import { ROUTES } from "../../../app/config";
 import { getMe, getArenaStats } from "../../../services/api";
 import type { Character } from "../../../types";
 import { RA_COLORS, RA_FONTS, withAlpha } from "../../../app/theme";
+import { getCharacterEmoji } from "../../characterEmoji";
+import { useIsMobile } from "../ui/use-mobile";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 type MsgType = "opponent" | "user" | "spectator";
@@ -33,6 +35,9 @@ interface Message {
 // (see BattlePage.tsx) precisely because it outlives ChatRoom.
 export interface BattleEndPayload {
   reason: "battle_timeout" | "battle_ended";
+  // userID of a fighter who abandoned the battle — they lose it outright and
+  // the AI judge never runs. Empty when the battle ended on the clock.
+  forfeitedBy: string;
   // Viewer context — WinnerScreen needs this to render "did I win" and to
   // show real aliases/characters instead of raw UUIDs.
   myId: string;
@@ -51,6 +56,7 @@ export interface BattleEndPayload {
 
 // The AI judge's verdict — published separately (and later) as battle_result.
 export interface BattleResultData {
+  byForfeit: boolean;
   winnerId: string;
   loserId: string;
   winnerEloBefore: number;
@@ -94,60 +100,6 @@ function getMyUserId(): string {
 
 function initial(name: string): string {
   return name.trim().charAt(0).toUpperCase() || "?";
-}
-
-function getCharacterEmoji(name: string): string {
-  const map: Record<string, string> = {
-    "Elon Musk": "🚀",
-    "Mark Zuckerberg": "🕶️",
-    "Steve Jobs": "🍎",
-    "Bill Gates": "💻",
-    "Donald Trump": "🍊",
-    "Kim Jong Un": "🧱",
-    "Harry Potter": "⚡",
-    "Lord Voldemort": "🐍",
-    "Batman": "🦇",
-    "The Joker": "🤡",
-    "Iron Man": "🤖",
-    "Sherlock Holmes": "🔍",
-    "Dr. Gregory House": "💊",
-    "Barack Obama": "🇺🇸",
-    "Gordon Ramsay": "🍳",
-    "Guy Fieri": "🔥",
-    "Shrek": "👹",
-    "Donkey": "🫏",
-    "Taylor Swift": "🎤",
-    "Kanye West": "👑",
-    "Cristiano Ronaldo": "⚽",
-    "Lionel Messi": "🐐",
-    "SpongeBob": "🧽",
-    "Squidward": "🐙",
-    "Jeff Bezos": "📦",
-    "LeBron James": "🏀",
-    "Darth Vader": "⚔️",
-    "Luke Skywalker": "🥛",
-    "Mario": "🍄",
-    "Sonic the Hedgehog": "🦔",
-    "Barbie": "💅",
-    "Ken": "🐴",
-    "Peter Griffin": "🐔",
-    "Homer Simpson": "🍩",
-    "Goku": "☄️",
-    "Vegeta": "👑",
-    "Jack Sparrow": "🏴‍☠️",
-    "Wolverine": "🐾",
-    "Pikachu": "⚡",
-    "Dwight Schrute": "🌱",
-    "Narendra Modi": "🇮🇳",
-    "Salman Khan": "💪",
-    "Ravi Kishan": "🥸",
-    "Shah Rukh Khan": "🫰",
-    "Virat Kohli": "🏏",
-    "Amitabh Bachchan": "🎙️",
-    "Rakhi Sawant": "🎭",
-    "CID Inspector Daya": "🚪",
-  };
-  return map[name] || "🔥";
 }
 
 // ─── Reaction Pills ────────────────────────────────────────────────────────────
@@ -226,15 +178,15 @@ function MsgBubble({ msg }: { msg: Message }) {
   const bubbleText = isUser ? "oklch(0.95 0.01 90)" : RA_COLORS.bg;
 
   return (
-    <div className={`flex ${isUser ? "flex-row-reverse" : "flex-row"} items-end gap-3 mb-1 animate-fade-in`}>
-      <div className="w-11 h-11 rounded-full flex items-center justify-center text-xl shrink-0 mb-1"
+    <div className={`flex ${isUser ? "flex-row-reverse" : "flex-row"} items-end gap-2 md:gap-3 mb-1 animate-fade-in`}>
+      <div className="w-9 h-9 md:w-11 md:h-11 rounded-full flex items-center justify-center text-lg md:text-xl shrink-0 mb-1"
         style={{
           background: accent,
           boxShadow: `0 2px 12px ${withAlpha(accent, 0.3)}`, border: `2px solid ${RA_COLORS.cream}`,
         }}>
         {msg.avatar}
       </div>
-      <div className={`flex flex-col ${isUser ? "items-end" : "items-start"} max-w-[72%] min-w-0`}>
+      <div className={`flex flex-col ${isUser ? "items-end" : "items-start"} max-w-[82%] md:max-w-[72%] min-w-0`}>
         <div className={`flex items-center gap-2 mb-1.5 ${isUser ? "flex-row-reverse" : ""}`}>
           <span style={{ color: RA_COLORS.creamFainter, fontSize: 11 }}>{msg.timestamp}</span>
           {msg.badge && (
@@ -245,13 +197,16 @@ function MsgBubble({ msg }: { msg: Message }) {
           )}
           <span style={{ color: accent, fontSize: 13, fontWeight: 700 }}>{msg.username}</span>
         </div>
-        <div className="px-4 py-3"
+        <div className="px-3 py-2.5 md:px-4 md:py-3"
           style={{
             background: bubbleBg, border: `3px solid ${withAlpha(RA_COLORS.cream, 0.5)}`,
             borderRadius: isUser ? "18px 18px 4px 18px" : "18px 18px 18px 4px",
             boxShadow: `4px 4px 0 ${withAlpha(shadowColor, 0.6)}`,
+            // Long unbroken strings (URLs, keysmash) must wrap instead of
+            // pushing the bubble past the viewport edge on a narrow screen.
+            overflowWrap: "anywhere",
           }}>
-          <p style={{ color: bubbleText, fontSize: 14, lineHeight: 1.6, fontWeight: isUser ? 500 : 600 }}>{msg.content}</p>
+          <p style={{ color: bubbleText, fontSize: 13.5, lineHeight: 1.55, fontWeight: isUser ? 500 : 600 }}>{msg.content}</p>
         </div>
         <ReactionPills reactions={msg.reactions} votes={msg.votes} align={isUser ? "right" : "left"} />
       </div>
@@ -280,8 +235,8 @@ function TypingDots({ username, side }: { username: string; side: "left" | "righ
 }
 
 // ─── Input Bar ─────────────────────────────────────────────────────────────────
-function InputBar({ onSend, disabled }: { onSend: (text: string) => void; disabled?: boolean }) {
-  const navigate = useNavigate();
+function InputBar({ onSend, onLeave, disabled }: { onSend: (text: string) => void; onLeave: () => void; disabled?: boolean }) {
+  const isMobile = useIsMobile();
   const [value, setValue] = useState("");
   const [showEmojis, setShowEmojis] = useState(false);
   const [showRoasts, setShowRoasts] = useState(false);
@@ -289,12 +244,56 @@ function InputBar({ onSend, disabled }: { onSend: (text: string) => void; disabl
   const ref = useRef<HTMLTextAreaElement>(null);
   const canSend = value.trim().length > 0 && !disabled;
 
+  // A full 220-char bar wraps to roughly six lines on a phone. Cap the growth
+  // anyway so a long one can never swallow the whole chat — past the cap it
+  // scrolls, but by then you can already see most of what you typed.
+  const maxInputHeight = isMobile ? 176 : 132;
+
+  // Grow the box to fit what's been typed instead of clipping it to one line
+  // and scrolling it out of sight. Height has to be reset to auto first or
+  // scrollHeight only ever reports the current (already grown) height, so the
+  // box could grow but never shrink back after a delete.
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, maxInputHeight)}px`;
+  }, [value, maxInputHeight]);
+
   const send = () => {
     if (!canSend) return;
     onSend(value.trim());
     setValue("");
     ref.current?.focus();
   };
+
+  // Declared once and placed differently per breakpoint (see the two rows
+  // below) rather than duplicated into a mobile and a desktop copy.
+  const leaveBtn = (
+    <button onClick={onLeave} title="Leave battle"
+      className="flex items-center justify-center rounded-xl shrink-0 transition-all hover:scale-105"
+      style={{ width: 32, height: 32, background: "transparent", border: `2px solid ${withAlpha(RA_COLORS.cream, 0.3)}`, color: RA_COLORS.creamDim }}>
+      <ArrowLeft size={14} />
+    </button>
+  );
+
+  const roastBtn = (
+    <button onClick={() => { setShowRoasts(p => !p); setShowEmojis(false); }}
+      className="flex items-center gap-1.5 px-2 md:px-3 py-1.5 rounded-xl shrink-0 transition-all hover:scale-105"
+      style={{ background: showRoasts ? withAlpha(RA_COLORS.pink, 0.18) : "oklch(0.97 0.015 90 / 0.07)", border: showRoasts ? `1px solid ${withAlpha(RA_COLORS.pink, 0.35)}` : "1px solid oklch(0.97 0.015 90 / 0.09)", color: showRoasts ? RA_COLORS.pink : RA_COLORS.creamFaint }}>
+      <span style={{ fontSize: 12 }}>🔥</span>
+      {/* Label drops on phones — the flame alone carries it. */}
+      <span className="hidden sm:inline" style={{ fontSize: 12, fontWeight: 600, letterSpacing: "0.04em" }}>ROAST</span>
+    </button>
+  );
+
+  const emojiBtn = (
+    <button onClick={() => { setShowEmojis(p => !p); setShowRoasts(false); }}
+      className="w-9 h-9 flex items-center justify-center rounded-xl shrink-0 transition-all hover:scale-110"
+      style={{ background: showEmojis ? withAlpha(RA_COLORS.lime, 0.12) : "oklch(0.97 0.015 90 / 0.06)", border: showEmojis ? `1px solid ${withAlpha(RA_COLORS.lime, 0.3)}` : "1px solid oklch(0.97 0.015 90 / 0.08)", color: showEmojis ? RA_COLORS.lime : RA_COLORS.creamFaint }}>
+      <Smile size={15} />
+    </button>
+  );
 
   return (
     <div className="relative">
@@ -323,45 +322,46 @@ function InputBar({ onSend, disabled }: { onSend: (text: string) => void; disabl
           </div>
         </div>
       )}
-      <div className="flex flex-col gap-2 px-4 py-3.5 rounded-2xl transition-colors duration-200"
+      <div className="flex flex-col gap-2 px-3 py-2.5 md:px-4 md:py-3.5 rounded-2xl transition-colors duration-200"
         style={{
           background: RA_COLORS.bgCard,
           border: focused ? `4px solid ${RA_COLORS.pink}` : `4px solid ${RA_COLORS.cream}`,
           boxShadow: `6px 6px 0 ${withAlpha(RA_COLORS.lime, 0.6)}`,
         }}>
-        <div className="flex items-center gap-2">
-          <button onClick={() => navigate(ROUTES.HOME)}
-            className="flex items-center justify-center rounded-xl shrink-0 transition-all hover:scale-105"
-            style={{ width: 34, height: 34, background: "transparent", border: `2px solid ${withAlpha(RA_COLORS.cream, 0.3)}`, color: RA_COLORS.creamDim }}>
-            <ArrowLeft size={14} />
-          </button>
-          <button onClick={() => { setShowRoasts(p => !p); setShowEmojis(false); }}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl shrink-0 transition-all hover:scale-105"
-            style={{ background: showRoasts ? withAlpha(RA_COLORS.pink, 0.18) : "oklch(0.97 0.015 90 / 0.07)", border: showRoasts ? `1px solid ${withAlpha(RA_COLORS.pink, 0.35)}` : "1px solid oklch(0.97 0.015 90 / 0.09)", color: showRoasts ? RA_COLORS.pink : RA_COLORS.creamFaint }}>
-            <span style={{ fontSize: 12 }}>🔥</span>
-            <span style={{ fontSize: 12, fontWeight: 600, letterSpacing: "0.04em" }}>ROAST</span>
-          </button>
+        {/* On a phone the text gets a full-width row of its own. Sharing the
+            row with three buttons left it about 180px wide, so a 220-char bar
+            wrapped to ~11 lines and most of it was never on screen at once. */}
+        <div className={isMobile ? "w-full" : "flex items-center gap-2"}>
+          {!isMobile && leaveBtn}
+          {!isMobile && roastBtn}
           <textarea ref={ref} value={value} onChange={e => setValue(e.target.value)}
             onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }}
             onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
             placeholder={disabled ? "Spectators can't send messages" : "type your hardest bar... make it count"}
             rows={1} disabled={disabled} maxLength={220}
-            className="flex-1 resize-none bg-transparent outline-none"
-            style={{ color: RA_COLORS.cream, fontFamily: RA_FONTS.body, fontSize: 14, lineHeight: 1.5, maxHeight: 72, overflowY: "auto", caretColor: RA_COLORS.pink, opacity: disabled ? 0.4 : 1 }} />
-          <button onClick={() => { setShowEmojis(p => !p); setShowRoasts(false); }}
-            className="w-9 h-9 flex items-center justify-center rounded-xl shrink-0 transition-all hover:scale-110"
-            style={{ background: showEmojis ? withAlpha(RA_COLORS.lime, 0.12) : "oklch(0.97 0.015 90 / 0.06)", border: showEmojis ? `1px solid ${withAlpha(RA_COLORS.lime, 0.3)}` : "1px solid oklch(0.97 0.015 90 / 0.08)", color: showEmojis ? RA_COLORS.lime : RA_COLORS.creamFaint }}>
-            <Smile size={15} />
-          </button>
+            className={`${isMobile ? "w-full" : "flex-1"} min-w-0 resize-none bg-transparent outline-none`}
+            // 16px is deliberate: iOS Safari zooms the whole page in when a
+            // focused input's text is smaller than that. Height is driven by
+            // the auto-grow effect above, not by rows.
+            style={{ color: RA_COLORS.cream, fontFamily: RA_FONTS.body, fontSize: 16, lineHeight: 1.4, maxHeight: maxInputHeight, overflowY: "auto", caretColor: RA_COLORS.pink, opacity: disabled ? 0.4 : 1 }} />
+          {!isMobile && emojiBtn}
         </div>
-        <div className="flex items-center justify-between">
-          <span style={{ fontFamily: RA_FONTS.mono, fontSize: 11, color: RA_COLORS.creamFainter }}>
-            {value.length}/220 CHARS
+        <div className="flex items-center gap-2">
+          {isMobile && (
+            <>
+              {leaveBtn}
+              {roastBtn}
+              {emojiBtn}
+            </>
+          )}
+          <span className={isMobile ? "ml-auto" : ""} style={{ fontFamily: RA_FONTS.mono, fontSize: 11, color: RA_COLORS.creamFainter, whiteSpace: "nowrap" }}>
+            {value.length}/220
+            <span className="hidden sm:inline"> CHARS</span>
           </span>
           <button onClick={send} disabled={!canSend}
-            className="rounded-xl shrink-0 transition-all"
+            className={`rounded-xl shrink-0 transition-all ${isMobile ? "" : "ml-auto"}`}
             style={{
-              padding: "10px 20px", fontFamily: RA_FONTS.display, fontSize: 12,
+              padding: "9px 16px", fontFamily: RA_FONTS.display, fontSize: 12,
               background: canSend ? RA_COLORS.pink : "oklch(0.97 0.015 90 / 0.05)",
               border: canSend ? `3px solid ${RA_COLORS.cream}` : "none",
               color: canSend ? RA_COLORS.cream : "oklch(0.4 0.02 90)",
@@ -376,10 +376,91 @@ function InputBar({ onSend, disabled }: { onSend: (text: string) => void; disabl
   );
 }
 
+// ─── Roast Cheat Sheet ─────────────────────────────────────────────────────────
+// The opponent's traits, ready to copy. Desktop docks it as a sidebar next to
+// the chat; phones get it as a dismissible bottom sheet, since a 320px sidebar
+// beside a 360px screen isn't a layout. It used to be `hidden md:flex`, so on a
+// phone the ROAST AMMO button toggled something that could never be seen.
+function CheatSheetPanel({ character, copiedTrait, onCopy, onClose, mobile }: {
+  character: Character;
+  copiedTrait: string | null;
+  onCopy: (trait: string) => void;
+  onClose: () => void;
+  mobile: boolean;
+}) {
+  return (
+    <div
+      className={mobile
+        ? "flex flex-col rounded-t-3xl animate-sheet-up relative"
+        : "flex flex-col w-80 shrink-0 border-l animate-slide-in relative"}
+      style={{
+        background: mobile ? RA_COLORS.bgDark : withAlpha(RA_COLORS.bgDark, 0.9),
+        borderColor: withAlpha(RA_COLORS.cream, 0.15),
+        borderTop: mobile ? `3px solid ${withAlpha(RA_COLORS.pink, 0.35)}` : undefined,
+        maxHeight: mobile ? "68dvh" : undefined,
+      }}
+    >
+      <div className="p-4 border-b flex items-center justify-between shrink-0" style={{ borderColor: withAlpha(RA_COLORS.cream, 0.1) }}>
+        <span style={{ fontSize: 11, fontWeight: 700, color: RA_COLORS.creamFaint, letterSpacing: "0.1em" }}>
+          TARGET WEAKNESSES
+        </span>
+        {mobile ? (
+          <button onClick={onClose} className="flex items-center justify-center rounded-lg"
+            style={{ width: 28, height: 28, background: "oklch(0.97 0.015 90 / 0.07)", color: RA_COLORS.creamDim }}>
+            <X size={15} />
+          </button>
+        ) : (
+          <span style={{ fontSize: 10, color: RA_COLORS.pink, fontWeight: 700 }}>CLICK TO COPY</span>
+        )}
+      </div>
+
+      {/* Profile Summary */}
+      <div className="p-4 border-b flex flex-col gap-2 shrink-0" style={{ borderColor: withAlpha(RA_COLORS.cream, 0.1) }}>
+        <div className="flex items-center gap-2">
+          <span className="text-2xl">{getCharacterEmoji(character.name)}</span>
+          <span style={{ fontSize: 14, fontWeight: 700, color: RA_COLORS.cream }}>{character.name}</span>
+        </div>
+        <p style={{ fontSize: 11, color: RA_COLORS.creamFainter, lineHeight: 1.5 }}>
+          {character.description}
+        </p>
+      </div>
+
+      {/* Traits List */}
+      <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-2.5" style={{ scrollbarWidth: "none" }}>
+        {character.roastTraits.map((trait, index) => (
+          <button
+            key={index}
+            onClick={() => onCopy(trait)}
+            className="w-full text-left p-3 rounded-xl transition-all duration-200 hover:bg-white/5 active:scale-[0.98] border cursor-pointer group"
+            style={{ background: "oklch(0.97 0.015 90 / 0.02)", borderColor: "oklch(0.97 0.015 90 / 0.06)" }}
+          >
+            <div className="flex items-start gap-2.5">
+              <span style={{ color: RA_COLORS.pink }} className="group-hover:scale-110 transition-transform">🔥</span>
+              <p style={{ fontSize: 12, color: RA_COLORS.creamDim, lineHeight: 1.5 }} className="group-hover:text-white transition-colors">
+                {trait}
+              </p>
+            </div>
+          </button>
+        ))}
+      </div>
+
+      {/* Tiny Copied Toast */}
+      {copiedTrait && (
+        <div className="absolute bottom-4 left-4 right-4 text-xs py-2 px-3 rounded-xl flex items-center justify-center gap-1.5 shadow-lg animate-fade-in"
+          style={{ background: RA_COLORS.lime, color: RA_COLORS.bg, fontWeight: 700 }}>
+          <ClipboardCheck size={14} />
+          <span>Copied roast ammo!</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ─── Main Chat Room ────────────────────────────────────────────────────────────
 export function ChatRoom({ battleId, isSpectator = false, onBattleEnd }: ChatRoomProps) {
   const myId = getMyUserId();
   const navigate = useNavigate();
+  const isMobile = useIsMobile();
   const { send, subscribe, connect, isConnected } = useWS();
 
   const [myAlias, setMyAlias] = useState<string>("You");
@@ -388,8 +469,13 @@ export function ChatRoom({ battleId, isSpectator = false, onBattleEnd }: ChatRoo
   // Character role assignments
   const [yourCharacter, setYourCharacter] = useState<Character | null>(null);
   const [opponentCharacter, setOpponentCharacter] = useState<Character | null>(null);
-  const [showCheatSheet, setShowCheatSheet] = useState<boolean>(true);
+  // null = "user hasn't chosen", which resolves to open on desktop (the sidebar
+  // sits beside the chat and costs nothing) and closed on phones (it's a
+  // full-width sheet that would bury the chat on arrival).
+  const [cheatSheetPref, setCheatSheetPref] = useState<boolean | null>(null);
   const [copiedTrait, setCopiedTrait] = useState<string | null>(null);
+  // Leaving mid-battle is a forfeit now, so both exits ask first.
+  const [confirmLeave, setConfirmLeave] = useState(false);
 
   // Spectator matching IDs
   const [fighter1Id, setFighter1Id] = useState<string>("");
@@ -622,6 +708,7 @@ export function ChatRoom({ battleId, isSpectator = false, onBattleEnd }: ChatRoo
             endFiredRef.current = true;
             onBattleEnd?.({
               reason: msg.type === "battle_timeout" ? "battle_timeout" : "battle_ended",
+              forfeitedBy: msg.forfeited_by ?? "",
               myId,
               myAlias,
               opponentAlias,
@@ -677,44 +764,72 @@ export function ChatRoom({ battleId, isSpectator = false, onBattleEnd }: ChatRoo
   const timerColor = remainingTime > 30 ? RA_COLORS.lime : remainingTime > 12 ? "oklch(0.75 0.18 80)" : RA_COLORS.pink;
   const timerLabel = `${Math.floor(remainingTime / 60)}:${String(remainingTime % 60).padStart(2, "0")}`;
 
+  const showCheatSheet = cheatSheetPref ?? !isMobile;
+  const hasCheatSheet = Boolean(opponentCharacter) && !isSpectator;
+
+  // Spectators aren't in the battle, and once it's over there's nothing left to
+  // forfeit — only a live fighter gets the "are you sure" gate.
+  const handleLeave = useCallback(() => {
+    if (isSpectator || battleOver) {
+      navigate(ROUTES.HOME);
+      return;
+    }
+    setConfirmLeave(true);
+  }, [isSpectator, battleOver, navigate]);
+
   return (
-    <div className="flex flex-col h-screen w-screen" style={{ background: RA_COLORS.bg, fontFamily: RA_FONTS.body, position: "relative" }}>
+    <div
+      className="flex flex-col w-full"
+      style={{
+        background: RA_COLORS.bg,
+        fontFamily: RA_FONTS.body,
+        position: "relative",
+        // 100dvh rather than h-screen/100vh: on mobile browsers 100vh is the
+        // tallest the viewport ever gets, so the input bar ended up hidden
+        // behind the URL bar. w-full rather than w-screen, which overflows
+        // horizontally by the scrollbar width.
+        height: "100dvh",
+        overflow: "hidden",
+      }}
+    >
       <div style={{ position: "absolute", inset: 0, pointerEvents: "none", opacity: 0.5, backgroundImage: "radial-gradient(oklch(1 0 0 / 0.05) 1.6px, transparent 1.6px)", backgroundSize: "14px 14px" }} />
 
       {/* ── Header ── */}
-      <div className="flex items-center gap-4 py-3 px-8 shrink-0 relative flex-wrap"
+      <div className="flex items-center gap-2 md:gap-4 py-2 md:py-3 px-3 md:px-8 shrink-0 relative"
         style={{ zIndex: 3 }}>
         <button
-          onClick={() => navigate(ROUTES.HOME)}
-          style={{ fontFamily: RA_FONTS.display, fontSize: 17, color: RA_COLORS.cream, background: "none", border: "none", cursor: "pointer", padding: 0 }}
+          onClick={handleLeave}
+          className="shrink-0"
+          style={{ fontFamily: RA_FONTS.display, fontSize: 15, color: RA_COLORS.cream, background: "none", border: "none", cursor: "pointer", padding: 0 }}
         >
           ROAST<span style={{ color: RA_COLORS.pink }}>ARENA</span>
         </button>
 
-        <div className="h-px flex-1" style={{ background: `linear-gradient(90deg, transparent, ${withAlpha(RA_COLORS.pink, 0.15)}, transparent)` }} />
+        <div className="h-px flex-1 min-w-0" style={{ background: `linear-gradient(90deg, transparent, ${withAlpha(RA_COLORS.pink, 0.15)}, transparent)` }} />
 
         {/* Roast Sheet Toggle Button */}
-        {opponentCharacter && !isSpectator && (
+        {hasCheatSheet && (
           <button
-            onClick={() => setShowCheatSheet(p => !p)}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl transition-all hover:scale-105 active:scale-95 text-xs font-semibold cursor-pointer"
+            onClick={() => setCheatSheetPref(!showCheatSheet)}
+            className="flex items-center gap-1.5 px-2.5 md:px-3 py-1.5 rounded-xl shrink-0 transition-all hover:scale-105 active:scale-95 text-xs font-semibold cursor-pointer"
             style={{
               background: showCheatSheet ? withAlpha(RA_COLORS.pink, 0.15) : "oklch(0.97 0.015 90 / 0.04)",
               border: showCheatSheet ? `1px solid ${withAlpha(RA_COLORS.pink, 0.3)}` : "1px solid oklch(0.97 0.015 90 / 0.08)",
               color: showCheatSheet ? RA_COLORS.pink : RA_COLORS.creamDim,
             }}
           >
-            ⚔️ ROAST AMMO
+            ⚔️<span className="hidden sm:inline"> ROAST AMMO</span>
           </button>
         )}
 
-        <div className="flex items-center gap-1.5" style={{
-          padding: "7px 14px", borderRadius: 999, border: `3px solid ${withAlpha(RA_COLORS.cream, 0.35)}`,
-          background: RA_COLORS.bgCard, fontSize: 12, fontWeight: 700, color: RA_COLORS.cream,
+        <div className="flex items-center gap-1.5 shrink-0" style={{
+          padding: "5px 10px", borderRadius: 999, border: `3px solid ${withAlpha(RA_COLORS.cream, 0.35)}`,
+          background: RA_COLORS.bgCard, fontSize: 11, fontWeight: 700, color: RA_COLORS.cream, whiteSpace: "nowrap",
         }}>
           <span style={{ width: 7, height: 7, borderRadius: "50%", background: RA_COLORS.pink, display: "inline-block", animation: "blink-dot 1.3s infinite" }} />
-          {watching !== null ? watching.toLocaleString() : "—"} WATCHING
-          {isSpectator && " · SPECTATING"}
+          {watching !== null ? watching.toLocaleString() : "—"}
+          <span className="hidden sm:inline">&nbsp;WATCHING</span>
+          {isSpectator && <span className="hidden sm:inline">&nbsp;· SPECTATING</span>}
         </div>
       </div>
 
@@ -725,35 +840,37 @@ export function ChatRoom({ battleId, isSpectator = false, onBattleEnd }: ChatRoo
           round tracker is dropped entirely and only the countdown remains.
           Opponent-disconnect state is already communicated by the banner
           below. */}
-      <div className="shrink-0" style={{ position: "relative", zIndex: 2, maxWidth: 520, margin: "6px auto 20px", padding: "0 24px", textAlign: "center", width: "100%", boxSizing: "border-box" }}>
+      <div className="shrink-0" style={{ position: "relative", zIndex: 2, maxWidth: 520, margin: isMobile ? "2px auto 8px" : "6px auto 20px", padding: isMobile ? "0 14px" : "0 24px", textAlign: "center", width: "100%", boxSizing: "border-box" }}>
         <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-          <div style={{ flex: 1, height: 10, borderRadius: 999, border: `2px solid ${withAlpha(RA_COLORS.cream, 0.4)}`, background: RA_COLORS.bgCard, overflow: "hidden" }}>
+          <div style={{ flex: 1, height: isMobile ? 8 : 10, borderRadius: 999, border: `2px solid ${withAlpha(RA_COLORS.cream, 0.4)}`, background: RA_COLORS.bgCard, overflow: "hidden" }}>
             <div className="transition-all duration-1000" style={{ width: `${timerPercent}%`, height: "100%", background: `linear-gradient(90deg, ${RA_COLORS.pink}, ${timerColor})` }} />
           </div>
-          <div style={{ fontFamily: RA_FONTS.display, fontSize: 18, minWidth: 54, color: RA_COLORS.cream }}>{timerLabel}</div>
+          <div style={{ fontFamily: RA_FONTS.display, fontSize: isMobile ? 15 : 18, minWidth: 48, color: RA_COLORS.cream }}>{timerLabel}</div>
         </div>
       </div>
 
       {/* ── Duel header — who's fighting ── */}
-      <div className="shrink-0" style={{ position: "relative", zIndex: 2, maxWidth: 700, margin: "0 auto 20px", padding: "0 24px", width: "100%", boxSizing: "border-box", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+      <div className="shrink-0" style={{ position: "relative", zIndex: 2, maxWidth: 700, margin: isMobile ? "0 auto 10px" : "0 auto 20px", padding: isMobile ? "0 14px" : "0 24px", width: "100%", boxSizing: "border-box", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
           <div style={{
-            width: 38, height: 38, borderRadius: "50%", border: `3px solid ${RA_COLORS.cream}`, background: RA_COLORS.lime,
+            width: isMobile ? 30 : 38, height: isMobile ? 30 : 38, flexShrink: 0,
+            borderRadius: "50%", border: `3px solid ${RA_COLORS.cream}`, background: RA_COLORS.lime,
             display: "flex", alignItems: "center", justifyContent: "center", fontFamily: RA_FONTS.display, fontSize: 13, color: RA_COLORS.bg,
           }}>
             {yourCharacter ? getCharacterEmoji(yourCharacter.name) : initial(myAlias)}
           </div>
-          <div style={{ fontWeight: 700, fontSize: 14.5, color: RA_COLORS.cream }}>{myAlias}</div>
+          <div className="truncate" style={{ fontWeight: 700, fontSize: isMobile ? 12.5 : 14.5, color: RA_COLORS.cream }}>{myAlias}</div>
         </div>
-        <div style={{ fontFamily: RA_FONTS.display, fontSize: 13, color: RA_COLORS.creamFainter, transform: "rotate(-6deg)" }}>VS</div>
-        <div style={{ display: "flex", alignItems: "center", gap: 10, flexDirection: "row-reverse" }}>
+        <div className="shrink-0" style={{ fontFamily: RA_FONTS.display, fontSize: 13, color: RA_COLORS.creamFainter, transform: "rotate(-6deg)" }}>VS</div>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexDirection: "row-reverse", minWidth: 0 }}>
           <div style={{
-            width: 38, height: 38, borderRadius: "50%", border: `3px solid ${RA_COLORS.cream}`, background: RA_COLORS.pink,
+            width: isMobile ? 30 : 38, height: isMobile ? 30 : 38, flexShrink: 0,
+            borderRadius: "50%", border: `3px solid ${RA_COLORS.cream}`, background: RA_COLORS.pink,
             display: "flex", alignItems: "center", justifyContent: "center", fontFamily: RA_FONTS.display, fontSize: 13, color: RA_COLORS.cream,
           }}>
             {opponentCharacter ? getCharacterEmoji(opponentCharacter.name) : initial(opponentAlias)}
           </div>
-          <div style={{ fontWeight: 700, fontSize: 14.5, color: RA_COLORS.cream }}>{opponentAlias}</div>
+          <div className="truncate" style={{ fontWeight: 700, fontSize: isMobile ? 12.5 : 14.5, color: RA_COLORS.cream }}>{opponentAlias}</div>
         </div>
       </div>
 
@@ -771,8 +888,8 @@ export function ChatRoom({ battleId, isSpectator = false, onBattleEnd }: ChatRoo
       {/* ── Main Layout Body Area ── */}
       <div className="flex-1 flex min-h-0 w-full relative">
         {/* Messages */}
-        <div className="flex-1 overflow-y-auto px-4 py-4"
-          style={{ scrollbarWidth: "thin", scrollbarColor: `${withAlpha(RA_COLORS.pink, 0.12)} transparent` }}>
+        <div className="flex-1 overflow-y-auto px-3 md:px-4 py-3 md:py-4"
+          style={{ scrollbarWidth: "thin", scrollbarColor: `${withAlpha(RA_COLORS.pink, 0.12)} transparent`, overscrollBehavior: "contain" }}>
           {messages.length === 0 && (
             <div className="flex items-center justify-center h-full">
               <p style={{ color: "oklch(0.97 0.015 90 / 0.15)", fontSize: 13, letterSpacing: "0.1em" }}>
@@ -787,74 +904,69 @@ export function ChatRoom({ battleId, isSpectator = false, onBattleEnd }: ChatRoo
           </div>
         </div>
 
-        {/* Collapsible Roast Cheat Sheet Sidebar */}
-        {opponentCharacter && !isSpectator && showCheatSheet && (
-          <div
-            className="hidden md:flex flex-col w-80 shrink-0 border-l animate-slide-in relative"
-            style={{
-              background: withAlpha(RA_COLORS.bgDark, 0.9),
-              borderColor: withAlpha(RA_COLORS.cream, 0.15),
-            }}
-          >
-            <div className="p-4 border-b flex items-center justify-between" style={{ borderColor: withAlpha(RA_COLORS.cream, 0.1) }}>
-              <span style={{ fontSize: 11, fontWeight: 700, color: RA_COLORS.creamFaint, letterSpacing: "0.1em" }}>
-                TARGET WEAKNESSES
-              </span>
-              <span style={{ fontSize: 10, color: RA_COLORS.pink, fontWeight: 700 }}>
-                CLICK TO COPY
-              </span>
-            </div>
-
-            {/* Profile Summary */}
-            <div className="p-4 border-b flex flex-col gap-2" style={{ borderColor: withAlpha(RA_COLORS.cream, 0.1) }}>
-              <div className="flex items-center gap-2">
-                <span className="text-2xl">{getCharacterEmoji(opponentCharacter.name)}</span>
-                <span style={{ fontSize: 14, fontWeight: 700, color: RA_COLORS.cream }}>{opponentCharacter.name}</span>
-              </div>
-              <p style={{ fontSize: 11, color: RA_COLORS.creamFainter, lineHeight: 1.5 }}>
-                {opponentCharacter.description}
-              </p>
-            </div>
-
-            {/* Traits List */}
-            <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-2.5" style={{ scrollbarWidth: "none" }}>
-              {opponentCharacter.roastTraits.map((trait, index) => (
-                <button
-                  key={index}
-                  onClick={() => handleCopyTrait(trait)}
-                  className="w-full text-left p-3 rounded-xl transition-all duration-200 hover:bg-white/5 active:scale-[0.98] border cursor-pointer group"
-                  style={{
-                    background: "oklch(0.97 0.015 90 / 0.02)",
-                    borderColor: "oklch(0.97 0.015 90 / 0.06)",
-                  }}
-                >
-                  <div className="flex items-start gap-2.5">
-                    <span style={{ color: RA_COLORS.pink }} className="group-hover:scale-110 transition-transform">🔥</span>
-                    <p style={{ fontSize: 12, color: RA_COLORS.creamDim, lineHeight: 1.5 }} className="group-hover:text-white transition-colors">
-                      {trait}
-                    </p>
-                  </div>
-                </button>
-              ))}
-            </div>
-
-            {/* Tiny Copied Toast */}
-            {copiedTrait && (
-              <div className="absolute bottom-4 left-4 right-4 text-xs py-2 px-3 rounded-xl flex items-center justify-center gap-1.5 shadow-lg animate-fade-in"
-                style={{ background: RA_COLORS.lime, color: RA_COLORS.bg, fontWeight: 700 }}>
-                <ClipboardCheck size={14} />
-                <span>Copied roast ammo!</span>
-              </div>
-            )}
-          </div>
+        {/* Roast cheat sheet — docked sidebar on desktop only */}
+        {hasCheatSheet && showCheatSheet && !isMobile && opponentCharacter && (
+          <CheatSheetPanel
+            character={opponentCharacter}
+            copiedTrait={copiedTrait}
+            onCopy={handleCopyTrait}
+            onClose={() => setCheatSheetPref(false)}
+            mobile={false}
+          />
         )}
       </div>
 
+      {/* Roast cheat sheet — bottom sheet on phones */}
+      {hasCheatSheet && showCheatSheet && isMobile && opponentCharacter && (
+        <div className="fixed inset-0 z-40 flex flex-col justify-end">
+          <div className="flex-1" onClick={() => setCheatSheetPref(false)}
+            style={{ background: "oklch(0 0 0 / 0.55)" }} />
+          <CheatSheetPanel
+            character={opponentCharacter}
+            copiedTrait={copiedTrait}
+            onCopy={handleCopyTrait}
+            onClose={() => setCheatSheetPref(false)}
+            mobile
+          />
+        </div>
+      )}
+
       {/* ── Input ── */}
-      <div className="px-4 py-3 shrink-0"
-        style={{ background: RA_COLORS.bgDark, borderTop: `2px solid ${withAlpha(RA_COLORS.cream, 0.15)}` }}>
-        <InputBar onSend={handleSend} disabled={isSpectator || battleOver} />
+      <div className="px-3 md:px-4 pt-2.5 md:pt-3 shrink-0"
+        style={{
+          background: RA_COLORS.bgDark,
+          borderTop: `2px solid ${withAlpha(RA_COLORS.cream, 0.15)}`,
+          // Clears the iOS home indicator so the send button isn't half under it.
+          paddingBottom: `calc(10px + env(safe-area-inset-bottom, 0px))`,
+        }}>
+        <InputBar onSend={handleSend} onLeave={handleLeave} disabled={isSpectator || battleOver} />
       </div>
+
+      {/* ── Leave confirmation — walking out forfeits the battle ── */}
+      {confirmLeave && !battleOver && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center px-5"
+          style={{ background: "oklch(0 0 0 / 0.7)" }}>
+          <div className="w-full flex flex-col gap-4 rounded-2xl p-5"
+            style={{ maxWidth: 380, background: RA_COLORS.bgCard, border: `4px solid ${RA_COLORS.cream}`, boxShadow: `6px 6px 0 ${RA_COLORS.pink}` }}>
+            <div style={{ fontFamily: RA_FONTS.display, fontSize: 17, color: RA_COLORS.cream }}>LEAVE THE BATTLE?</div>
+            <p style={{ color: RA_COLORS.creamDim, fontSize: 13.5, lineHeight: 1.5 }}>
+              Walking out mid-battle is a forfeit — {opponentAlias} takes the win and you drop ELO. No judging, no takebacks.
+            </p>
+            <div className="flex gap-2.5">
+              <button onClick={() => setConfirmLeave(false)}
+                className="flex-1 rounded-xl"
+                style={{ padding: "12px 14px", fontFamily: RA_FONTS.display, fontSize: 12, background: RA_COLORS.lime, color: RA_COLORS.bg, border: `3px solid ${RA_COLORS.cream}`, cursor: "pointer" }}>
+                KEEP ROASTING
+              </button>
+              <button onClick={() => { setConfirmLeave(false); navigate(ROUTES.HOME); }}
+                className="flex-1 rounded-xl"
+                style={{ padding: "12px 14px", fontFamily: RA_FONTS.body, fontWeight: 700, fontSize: 13, background: "transparent", color: RA_COLORS.creamDim, border: `3px solid ${withAlpha(RA_COLORS.cream, 0.3)}`, cursor: "pointer" }}>
+                Forfeit
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ── Transitional overlay while the judge deliberates ── */}
       {battleOver && (
@@ -875,8 +987,10 @@ export function ChatRoom({ battleId, isSpectator = false, onBattleEnd }: ChatRoo
         @keyframes typing-bounce { 0%,80%,100%{transform:translateY(0)} 40%{transform:translateY(-6px)} }
         @keyframes animate-fade-in { from{opacity:0;transform:translateY(4px)} to{opacity:1;transform:translateY(0)} }
         @keyframes slide-in { from{transform:translateX(100%)} to{transform:translateX(0)} }
+        @keyframes sheet-up { from{transform:translateY(100%)} to{transform:translateY(0)} }
         .animate-fade-in { animation: animate-fade-in 0.2s ease-out both; }
         .animate-slide-in { animation: slide-in 0.25s cubic-bezier(0.16, 1, 0.3, 1) both; }
+        .animate-sheet-up { animation: sheet-up 0.25s cubic-bezier(0.16, 1, 0.3, 1) both; }
       `}</style>
     </div>
   );

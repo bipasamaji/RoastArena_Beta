@@ -45,7 +45,7 @@ type Hub struct {
 	// Reconnect grace timers: userID → pending timer
 	reconnectTimers map[string]*time.Timer
 	// Snapshot of what battle a user was in when they disconnected
-	reconnectBattle map[string]string
+	reconnectBattle map[string]pendingReconnect
 
 	// Participants of battles that have ended but whose battle_result (the
 	// archiver's AI-judge verdict) hasn't arrived yet. endBattle tears down
@@ -94,6 +94,14 @@ type timerEvent struct {
 	userID   string // for evReconnectExpired
 }
 
+// pendingReconnect is a fighter's disconnect grace record: the battle they
+// walked out of and when. The timestamp settles who forfeits when both fighters
+// abandon the same battle — the one who left first owns the loss.
+type pendingReconnect struct {
+	battleID string
+	since    time.Time
+}
+
 type ClientMessage struct {
 	client  *Client
 	message WSMessage
@@ -118,7 +126,7 @@ func NewHub(validator TokenValidator, rdb *redis.Client) *Hub {
 		battleTimers:      make(map[string]*time.Timer),
 		battleTickCancels: make(map[string]context.CancelFunc),
 		reconnectTimers:   make(map[string]*time.Timer),
-		reconnectBattle:   make(map[string]string),
+		reconnectBattle:   make(map[string]pendingReconnect),
 		endedParticipants: make(map[string]*endedBattle),
 		rdb:               rdb,
 		register:          make(chan *Client),
@@ -235,10 +243,14 @@ func (h *Hub) Run() {
 			h.clients[client.id] = client
 			h.rdb.SAdd(ctx, "online:users", client.id)
 
-			// Check if this user has a pending reconnect timer
+			// Work out which battle (if any) this connection should rejoin.
+			// Three sources, most authoritative first: a pending reconnect
+			// grace record, the in-memory map (a duplicate connection we just
+			// retired above), and the persistent Redis mapping (the hub process
+			// restarted and lost all in-memory state).
 			h.mu.Lock()
-			pendingBattle, waiting := h.reconnectBattle[client.id]
-			if waiting {
+			pendingBattle := h.reconnectBattle[client.id].battleID
+			if pendingBattle != "" {
 				if t, ok := h.reconnectTimers[client.id]; ok {
 					t.Stop()
 					delete(h.reconnectTimers, client.id)
@@ -247,21 +259,29 @@ func (h *Hub) Run() {
 			}
 			h.mu.Unlock()
 
-			if !waiting {
-				// No in-memory grace-period record — either this is a duplicate
-				// connection we just retired above (userBattles still points at
-				// their battle), or the hub process restarted and lost all
-				// in-memory state. Fall back to the persistent Redis mapping so
-				// the fighter still finds their battle either way.
+			if pendingBattle == "" {
 				if bID, ok := h.userBattles[client.id]; ok {
 					pendingBattle = bID
-					waiting = true
-				} else if bID, err := h.rdb.Get(ctx, "user:battle:"+client.id).Result(); err == nil && bID != "" {
-					if h.rdb.SIsMember(ctx, "battles:active", bID).Val() {
-						pendingBattle = bID
-						waiting = true
-					}
+				} else if bID, err := h.rdb.Get(ctx, "user:battle:"+client.id).Result(); err == nil {
+					pendingBattle = bID
 				}
+			}
+
+			// Every one of those sources can go stale: a grace record whose
+			// battle ended while the user was away, a userBattles entry an
+			// earlier stale rejoin wrote, a user:battle key left behind when
+			// archiving failed. battles:active is the single authority on
+			// whether a battle is still running, so gate the rejoin on it and
+			// scrub the stale pointers otherwise. Without this a user stays
+			// glued to a dead battle: every reconnect replays its match_found
+			// (same characters, every single time) and find_match answers
+			// already_in_battle forever.
+			waiting := pendingBattle != "" && h.rdb.SIsMember(ctx, "battles:active", pendingBattle).Val()
+			if pendingBattle != "" && !waiting {
+				fmt.Printf("[Hub] %s pointed at ended battle %s — clearing stale rejoin state\n", client.id, pendingBattle)
+				delete(h.userBattles, client.id)
+				h.rdb.Del(ctx, "user:battle:"+client.id)
+				pendingBattle = ""
 			}
 
 			if waiting {
@@ -379,37 +399,33 @@ func (h *Hub) Run() {
 
 				if fMap, ok := h.fighters[battleID]; ok {
 					delete(fMap, client)
-					// There's still an opponent in the room — give a reconnect window
+
+					// Every departing fighter gets the same reconnect grace
+					// window, empty room or not. A bot match only ever has one
+					// Client in it, so the room goes empty the instant the
+					// human's socket drops — ending the battle right there
+					// would turn an ordinary page refresh into a forfeit. If
+					// they really are gone, evReconnectExpired ends it and
+					// charges them the loss a minute from now.
+					h.mu.Lock()
+					h.reconnectBattle[client.id] = pendingReconnect{battleID: battleID, since: time.Now()}
+					h.reconnectTimers[client.id] = time.AfterFunc(ReconnectWindow, func() {
+						h.timerEvents <- timerEvent{
+							kind:     evReconnectExpired,
+							battleID: battleID,
+							userID:   client.id,
+						}
+					})
+					h.mu.Unlock()
+
+					// Only worth announcing if somebody is still there to see it.
 					if len(fMap) > 0 {
-						// Save context for reconnection
-						h.mu.Lock()
-						h.reconnectBattle[client.id] = battleID
-						h.mu.Unlock()
-
-						deadline := time.Now().Add(ReconnectWindow)
-						deadlineMs := deadline.UnixMilli()
-
-						// Notify the battle room
 						discMsg, _ := json.Marshal(map[string]interface{}{
 							"type":               "opponent_disconnected",
 							"battle_id":          battleID,
-							"reconnect_deadline": deadlineMs,
+							"reconnect_deadline": time.Now().Add(ReconnectWindow).UnixMilli(),
 						})
 						h.broadcastToBattle(battleID, discMsg, nil)
-
-						// Start the reconnect expiry timer
-						h.mu.Lock()
-						h.reconnectTimers[client.id] = time.AfterFunc(ReconnectWindow, func() {
-							h.timerEvents <- timerEvent{
-								kind:     evReconnectExpired,
-								battleID: battleID,
-								userID:   client.id,
-							}
-						})
-						h.mu.Unlock()
-					} else {
-						// Room is empty — clean up the whole battle
-						h.endBattle(battleID, "battle_ended")
 					}
 				}
 			}
@@ -560,21 +576,42 @@ func (h *Hub) Run() {
 				if fMap, ok := h.fighters[battleID]; !ok || !fMap[msg.client] {
 					continue
 				}
-				h.endBattle(battleID, "battle_ended")
+				// A fighter deliberately quitting mid-battle is a forfeit,
+				// same as walking out — the sender loses.
+				h.endBattle(battleID, "battle_ended", msg.client.id)
 			}
 
 		// ── Timer Events (fired from goroutines, processed safely here) ────────
 		case ev := <-h.timerEvents:
 			switch ev.kind {
 			case evBattleTimeout:
-				h.endBattle(ev.battleID, "battle_timeout")
+				// The clock ran out. Normally nobody forfeits and the judge
+				// scores the transcript — but a fighter still inside their
+				// grace window walked out and never came back, and the hard
+				// timer beat their reconnect timer to it. Without this, quitting
+				// with less than ReconnectWindow left on the clock would dodge
+				// the loss. If both abandoned, the one who left first owns it.
+				forfeiter := ""
+				var earliest time.Time
+				h.mu.Lock()
+				for uid, p := range h.reconnectBattle {
+					if p.battleID != ev.battleID {
+						continue
+					}
+					if forfeiter == "" || p.since.Before(earliest) {
+						forfeiter, earliest = uid, p.since
+					}
+				}
+				h.mu.Unlock()
+				h.endBattle(ev.battleID, "battle_timeout", forfeiter)
 			case evReconnectExpired:
-				// Grace period expired — forfeit on behalf of disconnected user
+				// Grace period expired — the disconnected fighter abandoned
+				// the battle and forfeits it to their opponent.
 				h.mu.Lock()
 				delete(h.reconnectTimers, ev.userID)
 				delete(h.reconnectBattle, ev.userID)
 				h.mu.Unlock()
-				h.endBattle(ev.battleID, "battle_timeout")
+				h.endBattle(ev.battleID, "battle_timeout", ev.userID)
 			}
 
 		// ── Redis PubSub Events ───────────────────────────────────────────────
@@ -822,13 +859,28 @@ func (h *Hub) runBattleTicker(ctx context.Context, battleID string, startedAt ti
 
 // ─── End Battle (all paths converge here) ────────────────────────────────────
 
+// battleFighters returns the two fighter user IDs for a battle, read from the
+// Redis info hash written when the match was created. Returns empty strings if
+// the hash is gone (already archived and cleaned up).
+func (h *Hub) battleFighters(battleID string) (string, string) {
+	info, err := h.rdb.HGetAll(context.Background(), "battle:"+battleID+":info").Result()
+	if err != nil {
+		return "", ""
+	}
+	return info["fighter1"], info["fighter2"]
+}
+
 // endBattle performs the complete teardown of a battle room:
 //  1. Cancels the hard timer and tick goroutine
 //  2. Broadcasts the end event to all fighters + spectators
 //  3. Publishes events:battle_ended for the archiver worker
 //  4. Deletes all Redis keys for this battle
 //  5. Removes all in-memory state
-func (h *Hub) endBattle(battleID string, reason string) {
+//
+// forfeitedBy is the userID of a fighter who abandoned the battle — they lose
+// it outright and the archiver skips the AI judge. Empty means the battle ended
+// on its own terms (clock expired) and the judge decides normally.
+func (h *Hub) endBattle(battleID string, reason string, forfeitedBy string) {
 	// Idempotency guard — endBattle can be reached from several independent
 	// paths (hard timer, reconnect-window expiry, room-empty on disconnect,
 	// explicit end_battle message) that aren't mutually exclusive. Once a
@@ -862,17 +914,46 @@ func (h *Hub) endBattle(battleID string, reason string) {
 		}
 	}
 
+	// Drop any reconnect grace state still pointing at this battle. A fighter
+	// who disconnected shortly before the battle ended would otherwise keep a
+	// live reconnectBattle entry forever (nothing else ever clears it), and
+	// their next connection would be dragged straight back into this dead
+	// battle — replaying its match_found and blocking find_match for good.
+	h.mu.Lock()
+	for uid, p := range h.reconnectBattle {
+		if p.battleID != battleID {
+			continue
+		}
+		if t, ok := h.reconnectTimers[uid]; ok {
+			t.Stop()
+			delete(h.reconnectTimers, uid)
+		}
+		delete(h.reconnectBattle, uid)
+	}
+	h.mu.Unlock()
+
 	// Compose the end message
 	endMsg, _ := json.Marshal(map[string]interface{}{
-		"type":      reason,
-		"battle_id": battleID,
+		"type":         reason,
+		"battle_id":    battleID,
+		"forfeited_by": forfeitedBy,
 	})
 
 	// Notify all participants
 	h.broadcastToBattle(battleID, endMsg, nil)
 
-	// Publish for the archiver
-	h.rdb.Publish(ctx, "events:battle_ended", battleID)
+	// Publish for the archiver. JSON rather than a bare ID so the forfeit
+	// travels with it; the archiver still accepts a bare ID for messages
+	// already in flight across a deploy.
+	endedEvent, _ := json.Marshal(map[string]string{
+		"battle_id":    battleID,
+		"reason":       reason,
+		"forfeited_by": forfeitedBy,
+	})
+	h.rdb.Publish(ctx, "events:battle_ended", string(endedEvent))
+	if forfeitedBy != "" {
+		fmt.Printf("[Hub] battle %s ended (%s) — %s forfeited\n", battleID, reason, forfeitedBy)
+	}
 	// remove from the set
 	h.rdb.SRem(ctx, "battles:active", battleID)
 

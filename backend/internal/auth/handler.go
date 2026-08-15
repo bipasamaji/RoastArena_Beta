@@ -2,6 +2,7 @@ package auth
 
 import (
 	"encoding/json"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -200,6 +201,7 @@ func (h *Handler) googleCallback(w http.ResponseWriter, r *http.Request) {
 
 	info, err := h.google.ExchangeAndFetch(r.Context(), code)
 	if err != nil || info.Email == "" || !info.EmailVerified {
+		log.Printf("google oauth exchange failed: %v", err)
 		http.Error(w, "oauth failed", http.StatusUnauthorized)
 		return
 	}

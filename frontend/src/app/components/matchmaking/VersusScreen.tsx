@@ -3,6 +3,8 @@ import { motion, AnimatePresence } from "motion/react";
 import { Zap } from "lucide-react";
 import type { Character } from "../../../types";
 import { RA_COLORS, RA_FONTS, withAlpha } from "../../theme";
+import { getCharacterEmoji } from "../../characterEmoji";
+import { useIsMobile } from "../ui/use-mobile";
 
 interface Props {
   onComplete: () => void;
@@ -33,69 +35,31 @@ const DEFAULT_CHAR_RIGHT: Character = {
   ]
 };
 
-function getCharacterEmoji(name: string): string {
-  const map: Record<string, string> = {
-    "Elon Musk": "🚀",
-    "Mark Zuckerberg": "🕶️",
-    "Steve Jobs": "🍎",
-    "Bill Gates": "💻",
-    "Donald Trump": "🍊",
-    "Kim Jong Un": "🧱",
-    "Harry Potter": "⚡",
-    "Lord Voldemort": "🐍",
-    "Batman": "🦇",
-    "The Joker": "🤡",
-    "Iron Man": "🤖",
-    "Sherlock Holmes": "🔍",
-    "Dr. Gregory House": "💊",
-    "Barack Obama": "🇺🇸",
-    "Gordon Ramsay": "🍳",
-    "Guy Fieri": "🔥",
-    "Shrek": "👹",
-    "Donkey": "🫏",
-    "Taylor Swift": "🎤",
-    "Kanye West": "👑",
-    "Cristiano Ronaldo": "⚽",
-    "Lionel Messi": "🐐",
-    "SpongeBob": "🧽",
-    "Squidward": "🐙",
-    "Jeff Bezos": "📦",
-    "LeBron James": "🏀",
-    "Darth Vader": "⚔️",
-    "Luke Skywalker": "🥛",
-    "Mario": "🍄",
-    "Sonic the Hedgehog": "🦔",
-    "Barbie": "💅",
-    "Ken": "🐴",
-    "Peter Griffin": "🐔",
-    "Homer Simpson": "🍩",
-    "Goku": "☄️",
-    "Vegeta": "👑",
-    "Jack Sparrow": "🏴‍☠️",
-    "Wolverine": "🐾",
-    "Pikachu": "⚡",
-    "Dwight Schrute": "🌱",
-  };
-  return map[name] || "🔥";
-}
-
 interface CharacterCardProps {
   character: Character;
   accentColor: string;
   side: "left" | "right";
+  // Phone layout: the two cards stack instead of sitting side by side, so each
+  // one has to give up height (smaller avatar, shorter trait list, tighter
+  // padding) for both plus the VS block to fit a phone screen without the
+  // bottom card being cut off.
+  compact?: boolean;
 }
 
-function CharacterCard({ character, accentColor, side }: CharacterCardProps) {
+function CharacterCard({ character, accentColor, side, compact = false }: CharacterCardProps) {
   const emoji = getCharacterEmoji(character.name);
+  const avatarSize = compact ? 64 : 100;
   return (
     <div
-      className="flex flex-col items-center p-6 rounded-3xl"
+      className="flex flex-col items-center rounded-3xl"
       style={{
-        gap: 16,
-        width: 320,
+        gap: compact ? 10 : 16,
+        padding: compact ? 16 : 24,
+        width: "100%",
+        maxWidth: 320,
         background: RA_COLORS.bgCard,
         border: `3px solid ${withAlpha(accentColor, 0.5)}`,
-        boxShadow: `8px 8px 0 ${withAlpha(accentColor, 0.6)}`,
+        boxShadow: `${compact ? 5 : 8}px ${compact ? 5 : 8}px 0 ${withAlpha(accentColor, 0.6)}`,
       }}
     >
       {/* Label */}
@@ -129,11 +93,11 @@ function CharacterCard({ character, accentColor, side }: CharacterCardProps) {
         <div
           className="relative overflow-hidden rounded-full flex items-center justify-center"
           style={{
-            width: 100,
-            height: 100,
+            width: avatarSize,
+            height: avatarSize,
             background: accentColor,
             border: `3px solid ${RA_COLORS.cream}`,
-            fontSize: "3rem",
+            fontSize: compact ? "2rem" : "3rem",
           }}
         >
           {emoji}
@@ -142,20 +106,20 @@ function CharacterCard({ character, accentColor, side }: CharacterCardProps) {
 
       {/* Name and Description */}
       <div className="text-center" style={{ gap: 6, display: "flex", flexDirection: "column", alignItems: "center" }}>
-        <h3 style={{ color: RA_COLORS.cream, fontSize: "1.25rem", fontWeight: 700, letterSpacing: "0.02em", fontFamily: RA_FONTS.display }}>
+        <h3 style={{ color: RA_COLORS.cream, fontSize: compact ? "1rem" : "1.25rem", fontWeight: 700, letterSpacing: "0.02em", fontFamily: RA_FONTS.display }}>
           {character.name}
         </h3>
-        <p style={{ color: RA_COLORS.creamDim, fontSize: "0.72rem", lineHeight: 1.45, minHeight: 48 }}>
+        <p style={{ color: RA_COLORS.creamDim, fontSize: "0.72rem", lineHeight: 1.45, minHeight: compact ? 0 : 48 }}>
           {character.description}
         </p>
       </div>
 
       {/* Roast Traits */}
-      <div className="w-full flex flex-col align-start" style={{ gap: 8, marginTop: 8 }}>
+      <div className="w-full flex flex-col align-start" style={{ gap: 8, marginTop: compact ? 0 : 8 }}>
         <span style={{ color: RA_COLORS.creamFainter, fontSize: "0.6rem", letterSpacing: "0.12em", fontWeight: 700, textTransform: "uppercase" }}>
           {side === "left" ? "Your Weaknesses" : "Weakness / Ammo"}
         </span>
-        <div className="flex flex-col gap-1.5 w-full overflow-y-auto pr-1" style={{ scrollbarWidth: "none", height: 110 }}>
+        <div className="flex flex-col gap-1.5 w-full overflow-y-auto pr-1" style={{ scrollbarWidth: "none", height: compact ? 72 : 110 }}>
           {character.roastTraits.map((trait, i) => (
             <div
               key={i}
@@ -175,6 +139,7 @@ function CharacterCard({ character, accentColor, side }: CharacterCardProps) {
 export function VersusScreen({ onComplete, battleId = "", yourCharacter, opponentCharacter }: Props) {
   const [count, setCount] = useState(3);
   const [phase, setPhase] = useState<"countdown" | "fight" | "done">("countdown");
+  const isMobile = useIsMobile();
 
   const charLeft = yourCharacter || DEFAULT_CHAR_LEFT;
   const charRight = opponentCharacter || DEFAULT_CHAR_RIGHT;
@@ -211,8 +176,20 @@ export function VersusScreen({ onComplete, battleId = "", yourCharacter, opponen
       animate={{ opacity: 1 }}
       exit={{ opacity: 0, scale: 1.04 }}
       transition={{ duration: 0.5 }}
-      className="min-h-screen w-full flex flex-col items-center justify-center relative overflow-hidden"
-      style={{ background: RA_COLORS.bg, fontFamily: RA_FONTS.body }}
+      className="w-full flex flex-col items-center relative"
+      style={{
+        background: RA_COLORS.bg,
+        fontFamily: RA_FONTS.body,
+        // 100dvh, not 100vh — on mobile browsers 100vh is the height with the
+        // URL bar hidden, so the bottom of the screen sits under browser chrome.
+        minHeight: "100dvh",
+        // Phones stack the cards top-to-bottom and scroll if the screen is
+        // short; desktop keeps everything centred in a fixed viewport.
+        justifyContent: isMobile ? "flex-start" : "center",
+        padding: isMobile ? "14px 12px 18px" : 0,
+        overflowX: "hidden",
+        overflowY: isMobile ? "auto" : "hidden",
+      }}
     >
       {/* Dot grid */}
       <div
@@ -254,7 +231,8 @@ export function VersusScreen({ onComplete, battleId = "", yourCharacter, opponen
         initial={{ opacity: 0, y: -20 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ delay: 0.2, duration: 0.6 }}
-        className="absolute top-10 flex items-center gap-3"
+        className={`flex items-center gap-3 ${isMobile ? "relative z-10 shrink-0" : "absolute top-10"}`}
+        style={isMobile ? { marginBottom: 12 } : undefined}
       >
         <motion.div
           animate={{ opacity: [1, 0.3, 1] }}
@@ -272,32 +250,41 @@ export function VersusScreen({ onComplete, battleId = "", yourCharacter, opponen
       </motion.div>
 
       {/* Main row: Character 1 | VS+Countdown | Character 2 */}
-      <div className="relative flex items-center w-full max-w-5xl px-8 z-10" style={{ gap: 40, justifyContent: "center" }}>
-        {/* Your Character — left */}
+      <div
+        className="relative flex w-full max-w-5xl z-10"
+        style={{
+          gap: isMobile ? 10 : 40,
+          padding: isMobile ? 0 : "0 32px",
+          flexDirection: isMobile ? "column" : "row",
+          alignItems: "center",
+          justifyContent: "center",
+        }}
+      >
+        {/* Your Character — left (top on mobile) */}
         <motion.div
-          initial={{ x: -180, opacity: 0 }}
-          animate={{ x: 0, opacity: 1 }}
+          initial={{ x: isMobile ? 0 : -180, y: isMobile ? -30 : 0, opacity: 0 }}
+          animate={{ x: 0, y: 0, opacity: 1 }}
           transition={{ duration: 0.75, ease: [0.16, 1, 0.3, 1], delay: 0.1 }}
-          style={{ flex: 1, display: "flex", justifyContent: "flex-end" }}
+          style={{ flex: isMobile ? "0 0 auto" : 1, width: "100%", display: "flex", justifyContent: isMobile ? "center" : "flex-end" }}
         >
-          <CharacterCard character={charLeft} accentColor={RA_COLORS.lime} side="left" />
+          <CharacterCard character={charLeft} accentColor={RA_COLORS.lime} side="left" compact={isMobile} />
         </motion.div>
 
         {/* VS + Countdown center */}
-        <div className="flex flex-col items-center" style={{ gap: 16, minWidth: 120 }}>
+        <div className="flex flex-col items-center shrink-0" style={{ gap: isMobile ? 4 : 16, minWidth: isMobile ? 0 : 120 }}>
           <motion.div
             initial={{ scale: 0, opacity: 0 }}
             animate={{ scale: 1, opacity: 1 }}
             transition={{ delay: 0.55, duration: 0.7, type: "spring", bounce: 0.45 }}
             className="flex items-center justify-center"
           >
-            <span style={{ color: RA_COLORS.cream, fontSize: "3rem", fontFamily: RA_FONTS.display, lineHeight: 1 }}>
+            <span style={{ color: RA_COLORS.cream, fontSize: isMobile ? "1.8rem" : "3rem", fontFamily: RA_FONTS.display, lineHeight: 1 }}>
               VS
             </span>
           </motion.div>
 
           {/* Countdown */}
-          <div className="text-center" style={{ minHeight: 72 }}>
+          <div className="text-center" style={{ minHeight: isMobile ? 52 : 72 }}>
             <AnimatePresence mode="wait">
               {phase === "countdown" && (
                 <motion.div
@@ -315,7 +302,7 @@ export function VersusScreen({ onComplete, battleId = "", yourCharacter, opponen
                       animate={{ scale: 1, opacity: 1, y: 0 }}
                       exit={{ scale: 0.6, opacity: 0, y: 10 }}
                       transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
-                      style={{ display: "block", color: RA_COLORS.pink, fontSize: "2.6rem", fontFamily: RA_FONTS.display, lineHeight: 1 }}
+                      style={{ display: "block", color: RA_COLORS.pink, fontSize: isMobile ? "1.9rem" : "2.6rem", fontFamily: RA_FONTS.display, lineHeight: 1 }}
                     >
                       {count}
                     </motion.span>
@@ -357,14 +344,14 @@ export function VersusScreen({ onComplete, battleId = "", yourCharacter, opponen
           </div>
         </div>
 
-        {/* Opponent Character — right */}
+        {/* Opponent Character — right (bottom on mobile) */}
         <motion.div
-          initial={{ x: 180, opacity: 0 }}
-          animate={{ x: 0, opacity: 1 }}
+          initial={{ x: isMobile ? 0 : 180, y: isMobile ? 30 : 0, opacity: 0 }}
+          animate={{ x: 0, y: 0, opacity: 1 }}
           transition={{ duration: 0.75, ease: [0.16, 1, 0.3, 1], delay: 0.1 }}
-          style={{ flex: 1, display: "flex", justifyContent: "flex-start" }}
+          style={{ flex: isMobile ? "0 0 auto" : 1, width: "100%", display: "flex", justifyContent: isMobile ? "center" : "flex-start" }}
         >
-          <CharacterCard character={charRight} accentColor={RA_COLORS.pink} side="right" />
+          <CharacterCard character={charRight} accentColor={RA_COLORS.pink} side="right" compact={isMobile} />
         </motion.div>
       </div>
 
@@ -373,7 +360,8 @@ export function VersusScreen({ onComplete, battleId = "", yourCharacter, opponen
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         transition={{ delay: 1.2 }}
-        className="absolute bottom-6 text-center"
+        className={`text-center ${isMobile ? "relative z-10 shrink-0" : "absolute bottom-6"}`}
+        style={isMobile ? { marginTop: 14, padding: "0 8px" } : undefined}
       >
         <p style={{ color: withAlpha(RA_COLORS.cream, 0.15), fontSize: "0.62rem", letterSpacing: "0.18em", fontFamily: RA_FONTS.mono }}>
           ROAST RESPONSIBLY · MAY THE BEST TONGUE WIN {battleId ? `· #${battleId.slice(0, 6).toUpperCase()}` : ""}
