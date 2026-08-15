@@ -23,9 +23,7 @@ services:
       - "127.0.0.1:6379:6379"
 
   api:
-    build:
-      context: ../backend
-      dockerfile: Dockerfile.api
+    image: docker.io/${DOCKERHUB_USER}/verbal-api:latest
     container_name: roast_api
     restart: always
     env_file: ../backend/.env
@@ -36,9 +34,7 @@ services:
       - "127.0.0.1:8080:8080"
 
   websocket:
-    build:
-      context: ../backend
-      dockerfile: Dockerfile.websocket
+    image: docker.io/${DOCKERHUB_USER}/verbal-websocket:latest
     container_name: roast_websocket
     restart: always
     env_file: ../backend/.env
@@ -49,9 +45,7 @@ services:
       - "127.0.0.1:8081:8081"
 
   worker:
-    build:
-      context: ../backend
-      dockerfile: Dockerfile.worker
+    image: docker.io/${DOCKERHUB_USER}/verbal-worker:latest
     container_name: roast_worker
     restart: always
     env_file: ../backend/.env
